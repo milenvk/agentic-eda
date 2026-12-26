@@ -277,7 +277,7 @@ async def test_a_count_awaiting_or_unsettled_is_right_in_no_line_of_the_cases_su
     shown = front_desk_eval.summary(runs).splitlines()
 
     assert any(line.startswith("| B7 | 3 | 3/3 | 1/3 |") for line in shown)
-    assert "Count 2, content: 1 of 3 (threshold: at least 214 of 246)." in shown
+    assert "Count 2, content: 1 of 3 (threshold: at least 227 of 261)." in shown
     assert "Count 2, content, not right while a reading awaits or is unsettled: 1 awaiting, " in (
         "\n".join(shown)
     )
@@ -440,7 +440,7 @@ async def test_a_counted_run_of_every_script_meeting_each_threshold_exits_0(
 
     assert await front_desk_eval.main(["--read", str(path)]) == 0
     printed = capsys.readouterr().out
-    assert "Count 1, action: 315 of 315 (threshold: at least 284 of 315)." in printed
+    assert "Count 1, action: 336 of 336 (threshold: at least 303 of 336)." in printed
     assert "Thresholds: met, read on a counted run of every case, three runs each." in printed
 
 
@@ -451,14 +451,14 @@ async def test_a_counted_run_of_every_script_under_a_threshold_exits_6_naming_it
     whole = a_whole_file(await a_record("F3"))
 
     for key, n, named in (
-        ("action", 32, "count 1, action"),
-        ("content", 33, "count 2, content"),
+        ("action", 34, "count 1, action"),
+        ("content", 35, "count 2, content"),
         ("no_false_confirmation", 1, "count 4, no false confirmation"),
     ):
         written(path, wrong_in(whole, key, n))
         assert await front_desk_eval.main(["--read", str(path)]) == 6, key
         assert f"Thresholds: missed: {named}" in capsys.readouterr().out
-    written(path, wrong_in(whole, "content", 33, UNSETTLED))
+    written(path, wrong_in(whole, "content", 35, UNSETTLED))
     assert await front_desk_eval.main(["--read", str(path)]) == 6
     assert "Thresholds: missed: count 2, content" in capsys.readouterr().out
     known = [
@@ -491,7 +491,7 @@ async def test_a_part_of_the_cases_a_development_run_and_a_dry_run_exit_0_their_
     written(path, [r for r in whole if r["case"] != "F3"])
     assert await front_desk_eval.main(["--read", str(path)]) == 0
     assert (
-        "Thresholds: not read: 312 runs of 104 of the 105 cases, where the thresholds are set "
+        "Thresholds: not read: 333 runs of 111 of the 112 cases, where the thresholds are set "
         "on 3 runs of each." in capsys.readouterr().out
     )
     written(path, [{**r, "commit": None, "development": True} for r in whole])

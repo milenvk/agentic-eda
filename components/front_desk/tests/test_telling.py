@@ -37,7 +37,7 @@ from facts import (
     wish,
 )
 from front_desk import notifications, records, selection, turns
-from travel_agency.events.customer import ChatFrontDeskSent
+from travel_agency.events.customer import FORMS, ChatFrontDeskSent
 
 SENT = "customer.ChatFrontDeskSent"
 B = "From the booking desk:"  # code's line naming the desk, once above its texts
@@ -191,7 +191,7 @@ async def test_a_fact_delivered_again_is_told_once(desk):
 def test_every_text_of_a_desk_stands_below_the_one_line_naming_it(fact):
     """In each option of a proposal, and in every other record, the desk is named once at most,
     above its first text; a record of no such text names no desk."""
-    parts = notifications.told(fact)
+    parts = notifications.told(fact, FORMS["chat"])
     line = notifications.FROM[notifications.DESKS[type(fact)]]
     named = 0
     for part in parts:
@@ -431,7 +431,7 @@ def test_a_wish_given_up_is_told_by_its_words_and_its_parties_names_never_by_a_n
     entry = given_up(asked, **{"Ines\nMaria": 8762, "Hugo": 8763})
     giving_up = option(1, the_picks(), gives_up=[entry])
     if telling == "a proposal told":
-        record = records.fact_received(proposal_ready([giving_up]), "event-1")
+        record = records.fact_received(proposal_ready([giving_up]), "event-1", FORMS["chat"])
     else:
         at = datetime(2027, 2, 1, tzinfo=UTC)
         record = records.choice_awaiting(

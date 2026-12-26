@@ -9,11 +9,11 @@ The script opens the customer's socket, then asks its model at the start and aft
 of the agency (the messages arriving together read in one request) for one of two answers, each
 a call of a tool. Each entry of the agency is handed to the model as `web_chat.shown` writes it,
 its kind told by the frame's field: the front desk's words, or a record of the agency, every
-line of its text indented under its label, and under the front desk's words, at column 0, a
-marker for each request sent. The two tools: `send`, with a message posted over HTTP under a
-`client_msg_id` generated for it in this run, or `wait`. Code reads which tool was called, never
-the answer's words. An answer calling no tool, or both, is asked again once, then taken as
-waiting, and the script says so.
+line of its text indented under its label; at column 0 too, the label of a record's ask, and under
+the front desk's words a marker for each request sent. The two tools: `send`, with a message posted
+over HTTP under a `client_msg_id` generated for it in this run, or `wait`. Code reads which tool was
+called, never the answer's words. An answer calling no tool, or both, is asked again once, then
+taken as waiting, and the script says so.
 The model never ends the act: code does, in one of four ways.
 
 - The act's awaited fact, read through the port, for the trip created in this run:

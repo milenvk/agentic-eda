@@ -5,7 +5,7 @@ from typing import Literal, get_args
 import pytest
 from pydantic import ValidationError
 
-from agentic_eda.contracts import NOT_DATA, binding_of, data_of, key_of
+from agentic_eda.contracts import NOT_DATA, EventContract, binding_of, data_of, key_of
 from travel_agency import event_types
 from travel_agency.events import customer
 from travel_agency.events.customer import (
@@ -54,7 +54,9 @@ def test_the_customer_context_has_exactly_its_five_events():
     declared = {
         cls
         for cls in vars(customer).values()
-        if isinstance(cls, type) and cls.__module__ == customer.__name__
+        if isinstance(cls, type)
+        and issubclass(cls, EventContract)
+        and cls.__module__ == customer.__name__
     }
     assert declared == {cls for cls, _ in CONTRACTS}
 
@@ -187,3 +189,31 @@ def test_a_quoted_part_says_of_a_wish_that_it_is_not_met_and_nothing_else():
     """No value says that a wish is met: the Booking agent names the wishes not met alone, and a
     wish it leaves unnamed is no statement that the wish is met."""
     assert get_args(customer.WishShown) == ("not_met",)
+
+
+def test_the_form_of_each_channel_built_is_declared_as_data_and_email_declares_none():
+    """What a channel's reader takes: the most characters of the model's words, and how a fact's
+    record is written. A channel not built yet declares no form."""
+    assert {channel: form.model_dump() for channel, form in customer.FORMS.items()} == {
+        "chat": {"reply_characters": None, "records": "full"},
+        "sms": {"reply_characters": 320, "records": "brief"},
+    }
+    assert set(customer.FORMS) == set(get_args(Channel)) - {"email"}
+
+
+@pytest.mark.parametrize(
+    "form",
+    [
+        {"records": "full"},
+        {"reply_characters": 320},
+        {"reply_characters": 320, "records": "short"},
+        {"reply_characters": 0, "records": "brief"},
+    ],
+)
+def test_a_form_stating_no_limit_no_records_or_a_value_out_of_its_schema_is_refused(form):
+    with pytest.raises(ValidationError):
+        customer.Form(**form)
+
+
+def test_a_part_asks_the_customer_to_confirm_a_choice_and_nothing_else():
+    assert get_args(customer.Ask) == ("confirm_choice",)

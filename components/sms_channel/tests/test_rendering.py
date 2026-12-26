@@ -5,7 +5,7 @@ import typing
 import pytest
 from sms_channel import rendering
 from sms_channel.rendering import FRONT_DESK, RECORDS, rendered
-from travel_agency.events.customer import Desk, RequestSent, Source, WishShown
+from travel_agency.events.customer import Ask, Desk, RequestSent, Source, WishShown
 
 # A record's whole text as the Front Desk joins its parts, never sent as it stands.
 JOINED = "the text joined by the front desk"
@@ -38,6 +38,16 @@ def test_a_record_is_its_parts_each_quoted_one_in_the_form_of_its_fields():
         "Not met: a quiet room\n"
         "Name: Anna"
     )
+
+
+@pytest.mark.parametrize("words", ["Answer yes in your next message.", "Anything else."])
+def test_an_ask_is_written_in_the_channels_own_words_from_its_field(words):
+    """The part's text is the chat's: whatever it says, the phone shows the channel's words, of
+    plain characters alone, and the same text with no `ask` is code's line as written."""
+    assert rendering.ASKS["confirm_choice"].isascii()
+    asking = record({"text": "Option 1.\n"}, {"text": words, "ask": "confirm_choice"})
+    assert rendered(asking).text == f"Option 1.\n\n{rendering.ASKS['confirm_choice']}"
+    assert rendered(record({"text": words, "ask": None})).text == words
 
 
 def test_the_words_of_a_text_change_no_form():
@@ -80,5 +90,6 @@ def test_a_turns_calls_are_hidden_and_a_kind_of_no_table_raises():
 def test_the_channels_tables_hold_a_row_for_each_value_of_the_contracts():
     assert set(rendering.QUOTED) == set(typing.get_args(Source))
     assert set(rendering.WISHES) == set(typing.get_args(WishShown))
+    assert set(rendering.ASKS) == set(typing.get_args(Ask))
     assert set(rendering.MARKERS) == set(typing.get_args(RequestSent))
     assert set(rendering.DESKS) == set(typing.get_args(Desk))

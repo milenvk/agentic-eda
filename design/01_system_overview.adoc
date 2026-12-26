@@ -166,23 +166,22 @@ book's spine runs through it anyway, because every pattern attaches to the trip'
 
 | Customer Relations (supporting)
 | `customer`
-| customer, preference, channel, message, sequence, pending selection, restatement,
-  confirmation, email perimeter, SMS segment, delivery; `ChatCustomerSent`,
-  `MessageReceived` (a customer's message stored, of any channel), `ChatFrontDeskSent`, `EmailCustomerSent`,
-  `EmailFrontDeskSent`, `SmsCustomerSent`, `SmsFrontDeskSent`, `PreferencesUpdated`; one
-  aggregate, `FrontDesk`'s: the Customer (`customer_id`, full name, `web_account_id`, email,
-  phone, preferences, the count of its messages, a pending selection, from ch 8 a corporate
-  affiliation, and from ch 13 segregated `TravelDocument` entities; zero shadow `Trip`
-  fields). Beside it, inside the `customer` PostgreSQL schema, each entry of the customer's
+| customer, preference, channel, form of a channel, message, sequence, pending selection,
+  restatement, confirmation, email perimeter, SMS segment, delivery; `ChatCustomerSent`,
+  `MessageReceived` (a customer's message stored, of any channel), `ChatFrontDeskSent`,
+  `EmailCustomerSent`, `EmailFrontDeskSent`, `SmsCustomerSent`, `SmsFrontDeskSent`,
+  `PreferencesUpdated`; one aggregate, `FrontDesk`'s: the Customer (`customer_id`, full name,
+  `web_account_id`, email, phone, preferences, the count of its messages, a pending selection, from
+  ch 8 a corporate affiliation, and from ch 13 segregated `TravelDocument` entities; zero shadow
+  `Trip` fields). Beside it, inside the `customer` PostgreSQL schema, each entry of the customer's
   conversation log is a state of its own (`messages` table: `customer_id`, `seq` given by the
-  Customer's count, `created_at`, `channel`, `direction`, `content`, `correlation_id`, and
-  `kind`, naming its one author: the customer's words, the model's words with the fields of
-  each request sent, or a record written by code), created with the Customer and committed
-  with it, read through `StateView`, and compacted into
-  `SemanticViewStore` from ch 6. `EmailChannel` and `SmsChannel` admit registered senders in
-  code and publish their messages directly onto `customer`; `FrontDesk` writes open-host
-  requests in each serving context's published language, and `WebPortal` writes booking's
-  typed requests directly (`06_customer_relations.adoc`).
+  Customer's count, `created_at`, `channel`, `direction`, `content`, `correlation_id`, and `kind`,
+  naming its one author: the customer's words, the model's words with the fields of each request
+  sent, or a record written by code), created with the Customer and committed with it, read through
+  `StateView`, and compacted into `SemanticViewStore` from ch 6. `EmailChannel` and `SmsChannel`
+  admit registered senders in code and publish their messages directly onto `customer`; `FrontDesk`
+  writes open-host requests in each serving context's published language, and `WebPortal` writes
+  booking's typed requests directly (`06_customer_relations.adoc`).
 | `ChatChannel`, `WebPortal`, `EmailChannel`, `SmsChannel`, `FrontDesk`
 
 | Trip Planning (core)
@@ -794,8 +793,9 @@ book.
 | offer
 | planning
 | A supplier's priced, expiring, immutable option, and what the Planner selects from (NDC's
-  Offer, OpenTravel's availability response). Its validity travels with the proposal to the
-  customer.
+  Offer, OpenTravel's availability response). Its validity travels with the proposal, and the
+  customer is told it wherever the option is written in full: in a proposal in the chat, and in the
+  restatement of a choice on every channel.
 
 | request
 | planning
@@ -1241,6 +1241,16 @@ copied by code, and each text of a model or a customer shown by it is quoted in 
 own; a model is never shown the records written by code as its own words, no record and no
 marker tells the customer of a request or a fact before code has staged or received it, and
 the model's words are shown as the model's.
+
+A channel changes form, never substance. One `FrontDesk` holds one conversation with a customer
+across the channels, and each channel declares its form as data in the customer context's
+contracts: the most characters of the model's words, and whether the record of a fact is written
+in full or in brief. The `FrontDesk` writes its model's words and its record of a fact to the
+declared form, read from the form's fields and never from the channel's name. The limit on the
+model's words is an instruction of its prompt, and a longer reply is sent whole. Each channel shows
+by its own means the facts held in fields: a wish not met, a request sent, an ask for a yes. A form
+never changes what is asked, refused, or passed on, and whatever is confirmed or corrected by the
+customer is written in full on every channel (`06_customer_relations.adoc`, Channel Forms).
 
 Chapter 1's request-response scenario and its cascade figure use design-true components only:
 the Booking agent calls the Planner agent, the Planner calls the Airline Reservation
@@ -1721,7 +1731,8 @@ Planners, the Booking agent, the audit consumer, and the airline and hotel simul
   unanswered ones and the eight before them with every entry between and after, under a cap
   on rows, so it opens on the customer's words; the model's own calls of
   earlier turns are replayed from the log as they were made, by a view with no framework in it
-  and a thin adapter; and its tool `read_earlier_messages` reads further back. Inside the turn it answers greetings,
+  and a thin adapter, the view marking each move of the conversation to another channel; and its
+  tool `read_earlier_messages` reads further back. Inside the turn it answers greetings,
   out-of-scope refusals, slot gathering, and the agency's FAQ (`lookup_agency_faq`), reads trips from `TripsView`'s `/mcp`
   (`list_customer_trips`, `get_trip`), and sends open-host requests through typed tools
   (`request_trip`, `change_trip`, `take_suggestion`, `reject_proposal`, `propose_selection`,
@@ -1906,9 +1917,10 @@ Planners, the Booking agent, the audit consumer, and the airline and hotel simul
   `client_msg_id` beside them on the sending page's socket alone, and with no event type and no
   event id. A message of
   another channel is skipped by the event's `channel`. Its page places each
-  entry by `kind`, each quoted part of a record in an element of its own (a party's name in
-  the record of what was sent among them), and a marker for each request sent, worded from the
-  page's table by the item's fields (`06_customer_relations.adoc`).
+  entry by `kind`, each quoted part of a record in an element of its own (a party's name in the
+  record of what was sent among them), the part asking for a yes to a choice in a paragraph of its
+  own by its `ask`, and a marker for each request sent, worded from the page's table by the item's
+  fields (`06_customer_relations.adoc`).
 
 | TripsView
 | 4

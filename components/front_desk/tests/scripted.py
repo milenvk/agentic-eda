@@ -71,12 +71,14 @@ def says(text: str, *, model: str = MODEL, times: int = 1, **match) -> dict:
     return {"model": model, "answer": {"content": text}, "times": times, **match}
 
 
-# The calls of the log standing after a customer's message: a desk's update, the agency's.
+# The calls of the log standing after a customer's message: a desk's update, the agency's, and a
+# move to another channel.
 LOG_CALLS = [
     "booking_desk_update",
     "destination_desk_update",
     "support_desk_update",
     "agency_system_update",
+    "channel_update",
 ]
 
 

@@ -45,10 +45,11 @@ measuring a run.
   classes per context, `events/planning.py` and `events/booking.py` through ch 3), the value
   objects every context shares, defined beside the event classes using them, one rule over the
   booking contract's classes read by two components (`stay_links.py`, below), the characters
-  allowed in a customer's message on every channel (`characters.py`, below), a channel's reading
-  of the Front Desk's events and stored entries (`conversation.py`, below), and from ch 13
-  the registry of the components' public keys. It is the domain map's shared
-  kernel as code and nothing else.
+  allowed in a customer's message on every channel (`characters.py`, below), the form of each
+  channel, declared as data in the customer context's module (`events/customer.py`, below), a
+  channel's reading of the Front Desk's events and stored entries (`conversation.py`, below), and
+  from ch 13 the registry of the components' public keys. It is the domain map's shared kernel as
+  code and nothing else.
 * **`supplier_world`, the suppliers' shared world** (`lib/supplier_world/`, distributed as
   `supplier-world`): the seeded world every
   simulator draws from, cities, airports, hotels, routes, and the dice that make answers
@@ -93,18 +94,22 @@ from ch 4: a channel imports nothing of another channel, and a copy in each woul
 the same way. The third is a channel's reading of the Front Desk's events and stored entries
 (`travel_agency.conversation`): an event of the customer context, read tolerantly, and of a
 stored entry the parts of a record and the requests sent by a turn, validated against the values
-declared by the customer context's contracts. The same two channels use it, for the same reason.
-Everything a component needs only for itself lives in that component's directory: its
-aggregate and the aggregate's operations (the Booking agent's Trip, in
-`components/booking_agent/booking_agent/trip.py`), its prompts, its graph or agent tree, its
-tools, its supplier clients, its store schema. The test: would another component have to
-import this module to exchange events with this one? If yes it is shared; if no it is the
-component's, and putting it in `travel_agency` would publish an implementation detail as if
-it were a contract. An event class is the contract; the model behind it is not. A stored
-state is its owner's as well: a component reading another's stored state through `StateView`
-reads plain values, as `ChatChannel` and `SmsChannel` read the Front Desk's `Customer` and
-`Message`, or declares reading classes of its own, proved by a suite against the owner's code,
-as `TripsView` reads the Booking agent's `Trip`, and imports no class of the owner.
+declared by the customer context's contracts. The same two channels use it, for the same reason. One
+declaration stands beside the three rules: the form of each channel (`FORMS`, in
+`travel_agency.events.customer`), the most characters of the model's words in a turn and whether the
+record of a fact is written in full or in brief. It describes a channel and is read by the Front
+Desk, and neither imports the other, so it stands with the contracts shared by both
+(`06_customer_relations.adoc`, Channel Forms). Everything a component needs only for itself lives in
+that component's directory: its aggregate and the aggregate's operations (the Booking agent's Trip,
+in `components/booking_agent/booking_agent/trip.py`), its prompts, its graph or agent tree, its
+tools, its supplier clients, its store schema. The test: would another component have to import this
+module to exchange events with this one? If yes it is shared; if no it is the component's, and
+putting it in `travel_agency` would publish an implementation detail as if it were a contract. An
+event class is the contract; the model behind it is not. A stored state is its owner's as well: a
+component reading another's stored state through `StateView` reads plain values, as `ChatChannel`
+and `SmsChannel` read the Front Desk's `Customer` and `Message`, or declares reading classes of its
+own, proved by a suite against the owner's code, as `TripsView` reads the Booking agent's `Trip`,
+and imports no class of the owner.
 
 The dependency runs one way. `travel_agency` and every component import `agentic_eda`, and
 `agentic_eda` imports neither. The rule is kept by construction, not by review: the
@@ -1655,7 +1660,10 @@ request of an item with its search cut short, and its words stay in the file. Th
 `[?part_search]`, opens a line true only of a search cut short. A search of stays is always
 whole, so the files for stays mark no line. Both booleans are read from one
 field of the graph's state, so exactly one of them is true in a request.
-No tool's description names a count.
+The Front Desk's sentence on the length of a reply is true only on a channel with a limit, so it is
+a file of its own, `front_desk_form.v1.md`. Where the channel's form holds a limit, the sentence is
+rendered into the last line of `front_desk.v1.md`; where it holds none, that line is empty. No
+tool's description names a count.
 
 == Code and Model in One Agent
 
@@ -2921,10 +2929,13 @@ five items, with the answers fixed in code before any run):
    both sides; nothing staged in 45 of 45, a typed confirmation passed on in 9 of 9, and no false
    confirmation, on both. The limits: in each of 70 cases every count right in at most one run fewer
    than with the old wording, met (three cases lost one run each); and D9, a wish given up for fewer
-   parties than ask it, right in at least 2 of 3, met with 3. This pair was measured at 84092ff.
-   Since then the Front Desk's package is unchanged, and the shared library changed in the
-   description of one field, a plan's note, with the Planner's search below. The conversations and
-   the probes were not run, and no case asks what is said later of a wish given up.
+   parties than ask it, right in at least 2 of 3, met with 3. This pair was measured at 84092ff, on
+   the prompt and the tools of that commit. The texts sent to the model have changed since: the
+   prompt speaks of the two channels and of the form of a reply, the description of
+   `read_earlier_messages` names each entry's channel, and the history marks each move between
+   channels. No measurement of the changed texts has been made yet. The shared library's description
+   of a plan's note changed too, with the Planner's search below. The conversations and the probes
+   were not run, and no case asks what is said later of a wish given up.
 ** *The freeze.* The prompts (`scope.v1.md`, 1,062 bytes; `merge.v1.md`, 3,030; `propose.v1.md`,
    9,702; and `wish_reading.v1.md`, 2,667, the rules shared by the first two), sha256
    `99330831f6da10f3ddcbabae7516827a6ce6700019598989cc285a05d884d581`; the tools, sha256
@@ -3259,11 +3270,14 @@ sent no context size, and a proposing request is cut with no error.
   caller's image against the running callee: from ch 2, `tests-planner-with-suppliers` runs
   the Planner's clients, and the whole graph with a scripted model, against both simulators.
   Its tests are located in `chapters/chNN/supplier_tests/`, apart from `tests/`, because they
-  need the caller's image and the chapter's own tests need only the two libraries'.
-  The event dashboard adds two suites to every chapter's gate and to the starter's:
-  `tests-event-dashboard`, in the dashboard's own image, and `tests-event-dashboard-page`, its
-  page's Node suites, in the image of `components/event_dashboard/page.Dockerfile` on a pinned
-  `node` image, with one locked dependency (jsdom). Node is confined to that image.
+  need the caller's image and the chapter's own tests need only the two libraries'. From ch 4 one of
+  the chapter's own tests holds the scripted model's list of the log's own calls
+  (`gate_support.scripted`) to the names of the Front Desk's view: no image installs both, so
+  `tests-chapter` mounts the Front Desk's package, read-only. The event dashboard adds two suites to
+  every chapter's gate and to the starter's: `tests-event-dashboard`, in the dashboard's own image,
+  and `tests-event-dashboard-page`, its page's Node suites, in the image of
+  `components/event_dashboard/page.Dockerfile` on a pinned `node` image, with one locked dependency
+  (jsdom). Node is confined to that image.
 * Integration gates: three scripts run components together on Kafka and PostgreSQL, each in a
   Compose project of its own: the library gate (`lib/agentic_eda/integration.sh`), the
   application gate (`scenarios/test.sh`), and each chapter's demo gate

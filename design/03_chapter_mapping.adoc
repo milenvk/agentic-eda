@@ -206,37 +206,35 @@ chapter: a chapter's demonstration may follow a part of one, and this table says
   end to end, in four acts, every act on dates counted from today, at least 21 weeks ahead
   and on the same days of the week, as are the dates of the gates
 | Headless conversational agent behind thin channel adapters (PydanticAI `FrontDesk` separated
-  from `ChatChannel` and `SmsChannel`, one conversation per customer across the two, each entry
-  stored with its channel and rendered by it from the entry's fields; greetings, guardrails,
-  slot gathering, local policy FAQs, and read-only `TripsView` `/mcp` lookups answered in one
-  turn); a message stored by one activation with no model and handled by a second, on the Front
-  Desk's own `customer.MessageReceived`, so the message is in the store before the model runs,
-  and a turn answers every message of the customer not yet answered, the activations of the
-  others answering nothing (an agent advancing by consuming its own event, the lesson taught
-  here); typed requests published when crossing into `booking`,
-  `destination`, or `support` (the tools' Python fills the customer, converts the references,
-  reads the revision, and composes whole requirements from the parts stated by the call, so
-  the Booking agent reads no conversation); a trip named to the customer and to the model by its trip
-  reference, and a proposal by its proposal reference, shown in every proposal message and
-  converted in Python, never guessed; a selection restated by code and confirmed in the
-  customer's next message, on a pending selection set, sent and ended by code alone, each
-  change told in a record; `Customer` and its stored
-  messages recording communication history with zero `Trip` field duplication, the log's
-  entries each of one author set by a field (the customer's words, the model's words with the
-  fields of each request sent, a record written by code); delivery by
-  subscription; each fact of another context consumed directly under its own key and told on
-  the channel of the Front Desk's own reply in its workflow, found by correlation id; the
-  customer, destination, and support
-  contexts by the boundary test, polyglot capability growth on PydanticAI and CrewAI beside ADK
-  and LangGraph, shared `_handlers_for` matching exact types and `"<context>.*"` on
-  `EventBroker`, three-part external boundary rule: (1) synchronous-query rule for perishable
-  single-caller reads (`TripsView` `/mcp` and REST, Hotel `/mcp`, legacy Airline REST), (2) pull
-  loops vs infrastructure HTTP push with an invariant activator handler (push with scale to zero is taught and built locally in a chapter before ch 15,
-  probably not this one, and the chapter is open; the local bridge is Kafka Connect with an
-  HTTP sink if size and licensing allow, or another relay from Kafka to HTTP with retries;
-  a Pub/Sub push subscription in ch 15), and (3) vendor
-  anticorruption layer + deterministic edge prompting at the `support` boundary (`SupportAdapter`
-  + Support Desk AaaS shock absorber)
+  from `ChatChannel` and `SmsChannel`, one conversation per customer across the two, the model's
+  words and the record of a fact written to the form declared by the channel, and each entry stored
+  with its channel and rendered by it from the entry's fields; greetings, guardrails, slot
+  gathering, local policy FAQs, and read-only `TripsView` `/mcp` lookups answered in one turn); a
+  message stored by one activation with no model and handled by a second, on the Front Desk's own
+  `customer.MessageReceived`, so the message is in the store before the model runs, and a turn
+  answers every message of the customer not yet answered, the activations of the others answering
+  nothing (an agent advancing by consuming its own event, the lesson taught here); typed requests
+  published when crossing into `booking`, `destination`, or `support` (the tools' Python fills the
+  customer, converts the references, reads the revision, and composes whole requirements from the
+  parts stated by the call, so the Booking agent reads no conversation); a trip named to the
+  customer and to the model by its trip reference, and a proposal by its proposal reference, shown
+  in every proposal message and converted in Python, never guessed; a selection restated by code and
+  confirmed in the customer's next message, on a pending selection set, sent and ended by code
+  alone, each change told in a record; `Customer` and its stored messages recording communication
+  history with zero `Trip` field duplication, the log's entries each of one author set by a field
+  (the customer's words, the model's words with the fields of each request sent, a record written by
+  code); delivery by subscription; each fact of another context consumed directly under its own key
+  and told on the channel of the Front Desk's own reply in its workflow, found by correlation id;
+  the customer, destination, and support contexts by the boundary test, polyglot capability growth
+  on PydanticAI and CrewAI beside ADK and LangGraph, shared `_handlers_for` matching exact types and
+  `"<context>.*"` on `EventBroker`, three-part external boundary rule: (1) synchronous-query rule
+  for perishable single-caller reads (`TripsView` `/mcp` and REST, Hotel `/mcp`, legacy Airline
+  REST), (2) pull loops vs infrastructure HTTP push with an invariant activator handler (push with
+  scale to zero is taught and built locally in a chapter before ch 15, probably not this one, and
+  the chapter is open; the local bridge is Kafka Connect with an HTTP sink if size and licensing
+  allow, or another relay from Kafka to HTTP with retries; a Pub/Sub push subscription in ch 15),
+  and (3) vendor anticorruption layer + deterministic edge prompting at the `support` boundary
+  (`SupportAdapter` + Support Desk AaaS shock absorber)
 
 | 5
 | Component

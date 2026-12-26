@@ -77,6 +77,31 @@ def test_steps_resting_on_the_script_are_passed_over_on_a_real_model_and_said(mo
     assert "the_scripted_answers" in capsys.readouterr().out
 
 
+def turn_opening(text: str, *after: str) -> dict:
+    """The first request of a turn: the customer's message `text`, then the log's own calls."""
+    messages = [{"role": "system", "content": "The role."}, {"role": "user", "content": text}]
+    for n, name in enumerate(after, 1):
+        call = {"id": f"fd_{n}_0", "function": {"name": name, "arguments": "{}"}}
+        messages.append({"role": "assistant", "content": None, "tool_calls": [call]})
+        messages.append({"role": "tool", "tool_call_id": call["id"], "content": "{}"})
+    return {"messages": messages}
+
+
+@pytest.mark.parametrize("name", module.LOG_CALLS)
+def test_a_request_ending_in_the_customers_message_and_an_update_opens_a_turn(name):
+    """A fact of another channel stored between a message and its turn stands after the message
+    with the update of the move, and a rule of the turn's opening fits by the same list."""
+    assert module.opens(turn_opening("Yes.", name), "Yes.")
+    assert module.opens(turn_opening("Yes.", "channel_update", name), "Yes.")
+    assert name in module.opening("Yes.")["after_opening"]
+    assert name in module.read_then_change("Yes.", "K7M2QX")[0]["after_opening"]
+
+
+def test_a_request_holding_a_call_of_the_turns_own_after_the_message_opens_no_turn():
+    assert not module.opens(turn_opening("Yes.", "channel_update", "get_trip"), "Yes.")
+    assert not module.opens(turn_opening("No.", "channel_update"), "Yes.")
+
+
 def test_planner_and_booking_rules_name_each_turn_by_its_schema_or_tools_never_prompt_sentences():
     string_constants = {
         name for name, value in vars(module).items() if name.isupper() and isinstance(value, str)

@@ -3,8 +3,8 @@
 - a stored message is answered by one turn: the reply is stored with the next `seq` and the
   time read when it is staged, and published as `ChatFrontDeskSent` before the requests staged
   by the turn;
-- what the turn is given beside the messages: the day of its own message and the customer's
-  full name;
+- what the turn is given beside the messages: the day of its own message, the customer's full
+  name, and the channel of its own message with that channel's form;
 - the messages answered: a turn answers every message of the customer stored before it starts
   and not yet answered, in one reply, and sets the `Customer`'s answered mark to the newest in
   its commit, at the limit too; a new `Customer` starts with the mark at 0, and a `Customer` of
@@ -227,8 +227,9 @@ async def test_the_day_is_written_in_the_year_of_the_message(talking):
     assert "Today is Wednesday, 5 January 2028." in instructions(request)
 
 
-async def test_the_two_values_stand_in_the_last_lines_of_the_instructions(talking):
-    """A message written on Tuesday 2 March 2027, in UTC."""
+async def test_the_values_of_a_turn_stand_in_the_last_lines_of_the_instructions(talking):
+    """A message written in the chat on Tuesday 2 March 2027, in UTC: the chat's form has no
+    limit, and adds nothing after them."""
     scripted.script(scripted.says("Noted."))
     await talking.say(ANNA, "Hello.", "chat-1", at=datetime(2027, 3, 2, 8, 0, tzinfo=UTC))
     await talking.settled()
@@ -237,7 +238,10 @@ async def test_the_two_values_stand_in_the_last_lines_of_the_instructions(talkin
     assert (
         instructions(request)
         .rstrip()
-        .endswith("Today is Tuesday, 2 March 2027.\nThe customer is Anna Morales.")
+        .endswith(
+            "Today is Tuesday, 2 March 2027.\nThe customer is Anna Morales.\n"
+            "The channel of your reply is chat."
+        )
     )
 
 
@@ -771,6 +775,7 @@ async def test_with_45_messages_a_request_holds_9_and_earlier_ones_are_read_back
         "seq": 1,
         "kind": "customer",
         "from": "customer",
+        "channel": "chat",
         "at": talking.messages(ANNA)[0]["created_at"],
         "text": "Message number 1.",
     }

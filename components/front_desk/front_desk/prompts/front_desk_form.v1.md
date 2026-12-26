@@ -1,0 +1,1 @@
+Keep your own words in this reply to at most {reply_characters} characters, since they reach a phone in segments and nothing else keeps them short: what the agency's system adds is not counted, and only the wording gives way, so the reply still asks for every unknown piece and tells every refusal and everything not sent.

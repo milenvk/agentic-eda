@@ -5,10 +5,11 @@ A turn answers every message of the customer not yet answered, in one reply, run
 no user prompt on the turn's history: the view of its window (`history.view`), made PydanticAI's
 messages by the adapter (`adapter.py`), the only glue to the framework. The run's new messages go
 back through the adapter as the steps of the turn's `run` entry. Its instructions are the prompt
-file, rendered on every turn with the two values given to a turn beside the messages: the day of the
-newest message answered, the date in UTC of its `created_at` with its day of the week, and the
-customer's full name. No clock is read for the day, so a turn run again, or a message delivered
-again, reads the same text.
+file, rendered on every turn with the four values given to a turn beside the messages: the day of
+the newest message answered, the date in UTC of its `created_at` with its day of the week; the
+customer's full name; the channel of that message, where the reply goes; and, where that channel's
+form holds a limit of characters, the sentence of the form's own prompt file. No clock is read for
+the day, so a turn run again, or a message delivered again, reads the same text.
 
 The tools are thin functions. None takes or shows an id of the system: a trip is named by its
 trip reference and a proposal by its proposal reference, converted here and checked against
@@ -108,7 +109,7 @@ from travel_agency.events.booking import (
 )
 from travel_agency.events.destination import InspirationRequested
 from travel_agency import reference
-from travel_agency.events.customer import RequestSent
+from travel_agency.events.customer import Channel, Form, RequestSent
 from travel_agency.events.support import SupportRequested
 from travel_agency.reference import proposal_of, trip_id_of
 
@@ -184,6 +185,8 @@ class Turn:
     told: list[history.Told]  # each proposal and question told in the turn's window, in order
     earliest: int  # the `seq` of the earliest message shown to the turn
     count: int  # the customer's count of messages, as loaded
+    channel: Channel  # the channel of the newest message answered, and of the turn's entries
+    form: Form  # what that channel's reader takes
     # The turn's one variable of the pending selection, read and written by the two tools.
     selection: selection.Pending = field(default_factory=lambda: selection.Pending(None))
     staged: list["Staged"] = field(default_factory=list)  # the requests, in order
@@ -300,15 +303,25 @@ front_desk = Agent(
 )
 
 
-def instructions_for(day: date, customer: Customer) -> str:
-    """The prompt file, rendered with the turn's two values."""
+def instructions_for(day: date, customer: Customer, channel: Channel, form: Form) -> str:
+    """The prompt file, rendered with the turn's four values: the form's is the text of its own file
+    with the limit filled, or empty for a form with no limit."""
     today = f"{day:%A}, {day.day} {day:%B %Y}"
-    return prompts.render("front_desk", today=today, customer=customer.full_name)
+    limit = form.reply_characters
+    limited = "" if limit is None else prompts.render("front_desk_form", reply_characters=limit)
+    return prompts.render(
+        "front_desk",
+        today=today,
+        customer=customer.full_name,
+        channel=channel,
+        form=limited.strip(),
+    )
 
 
 @front_desk.instructions
 def instructions(ctx: RunContext[Turn]) -> str:
-    return instructions_for(ctx.deps.day, ctx.deps.customer)
+    turn = ctx.deps
+    return instructions_for(turn.day, turn.customer, turn.channel, turn.form)
 
 
 @dataclass
@@ -374,14 +387,14 @@ NO_ENTRY = "The agency's FAQ holds no entry on that question."
 FAQ: dict[Topic, str] = {
     "fees": "Fees: the agency adds no fee of its own, so an option costs the total shown with it "
     "in its proposal. Asking for ideas, for options and for changes costs nothing.",
-    "cancellation": "Cancellation: a proposal shows the cancellation terms of each stay. The "
-    "agency adds no fee for a cancellation. A request for a refund is passed on to the support "
-    "desk.",
+    "cancellation": "Cancellation: each stay has its own cancellation terms, read for a trip "
+    "with `get_trip`. The agency adds no fee for a cancellation. A request for a refund is passed "
+    "on to the support desk.",
     "baggage": "Baggage: a proposal does not show the baggage included with its flights. A "
     "question about baggage is passed on to the support desk.",
     "booking": "Booking: the agency proposes options for a trip, and the customer chooses one and "
-    "confirms the choice in a second message. Each proposal shows until when its prices are "
-    "held.",
+    "confirms the choice in a second message. A proposal's prices are held until a stated time, "
+    "read for a trip with `get_trip`.",
     "none": NO_ENTRY,
 }
 
@@ -487,12 +500,11 @@ async def get_trip(ctx: RunContext[Turn], trip_reference: str, include_plans: bo
 @tools.tool
 async def read_earlier_messages(ctx: RunContext[Turn]) -> list[dict]:
     """Return the 20 stored entries of the conversation before the earliest entry shown, oldest
-    first, each with its seq, its kind, its author and its time: the customer's words, a record
-    of the agency's system, the front desk's words with each request sent in their turn, or the
-    front desk's calls, by name and arguments, with no results. Entries before the conversation
-    shown are read by this tool alone, so call it when the customer refers to something said
-    before them. Call it again to go further back; an empty list means the conversation starts
-    there."""
+    first, each with its seq, its kind, its author, its channel and its time: the customer's words,
+    a record of the agency's system, the front desk's words with each request sent in their turn, or
+    the front desk's calls, by name and arguments, with no results. Entries before the conversation
+    shown are read by this tool alone, so call it when the customer refers to something said before
+    them. Call it again to go further back; an empty list means the conversation starts there."""
     turn = ctx.deps
     found = await history.earlier(
         turn.messages, turn.customer.customer_id, turn.earliest, turn.count

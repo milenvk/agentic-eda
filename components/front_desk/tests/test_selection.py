@@ -89,7 +89,7 @@ from travel_agency.events.booking import (
     TripChangeRequested,
     TripRequested,
 )
-from travel_agency.events.customer import MessageReceived
+from travel_agency.events.customer import FORMS, MessageReceived
 from travel_agency.events.destination import InspirationRequested
 from travel_agency.events.support import SupportRequested
 from travel_agency.reference import proposal_reference, trip_reference
@@ -2166,7 +2166,7 @@ def told_lines(*options) -> list[str]:
         itineraries=list(options),
         suggestions=[],
     )
-    return joined(notifications.told(fact)).splitlines()
+    return joined(notifications.told(fact, FORMS["chat"])).splitlines()
 
 
 def test_the_restatement_tells_each_pick_under_its_items_number_as_the_notification_does():

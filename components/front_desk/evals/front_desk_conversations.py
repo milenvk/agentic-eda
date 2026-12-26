@@ -78,6 +78,7 @@ from change_calls import Change, added, change_call
 from change_calls import replaced as replaced_part
 from pydantic import BaseModel, Field, model_validator
 from travel_agency.events.booking import Suggestion
+from travel_agency.events.customer import Channel
 from travel_agency.reference import proposal_reference
 
 
@@ -87,6 +88,11 @@ class Turn(Says):
 
     step: Literal["turn"] = "turn"
     name: str
+    channel: Channel | None = Field(
+        default=None,
+        description="The message's channel. None for the channel of the message before it, and "
+        "for the chat where the turn opens the conversation.",
+    )
     judged: Literal["R", "N"] = Field(
         description="R: a request or a selection expected, judged by counts 1 and 2. N: "
         "nothing staged, judged by count 1."

@@ -5,12 +5,13 @@ Each channel writes its customer's messages; the Front Desk writes the other thr
 here is keyed by the customer and delivered in the order published; a conversation's own order
 is `seq`, since the Front Desk's messages may be published out of it. The context publishes no
 copy of another context's fact: the Front Desk reads booking's, destination's and support's
-facts under their own types.
+facts under their own types. Beside the events stand the values shared with the channels, and the
+form of each channel (`FORMS`), read by the Front Desk.
 """
 
 from typing import Literal
 
-from pydantic import Field
+from pydantic import BaseModel, ConfigDict, Field
 
 from agentic_eda.contracts import EventContract, event
 
@@ -27,6 +28,29 @@ SEQ = Field(description="The message's position in the customer's conversation, 
 # The channels of a conversation: a stored message is on one of them. Read by the Front Desk for
 # its entries, and by a channel to know its own.
 Channel = Literal["chat", "email", "sms"]
+
+
+class Form(BaseModel):
+    """What the reader of a channel takes, read by the Front Desk before it writes. A form changes
+    how long a text is and never what it asks, refuses or passes on."""
+
+    model_config = ConfigDict(frozen=True)
+
+    reply_characters: int | None = Field(
+        ge=1, description="The most characters of the model's words in a turn. None for no limit."
+    )
+    records: Literal["full", "brief"] = Field(
+        description="How the record of a fact is written: in full, or in brief, with the details "
+        "of a proposal's options left out."
+    )
+
+
+# The form of each channel, declared as data. A channel not built declares none: email waits for
+# Chapter 5.
+FORMS: dict[Channel, Form] = {
+    "chat": Form(reply_characters=None, records="full"),
+    "sms": Form(reply_characters=320, records="brief"),
+}
 
 # The values of a request sent by a staging tool of the Front Desk, held on the turn's entry and
 # written as a marker by a channel: the desk receiving it, and the request. Read by the Front Desk
@@ -52,6 +76,11 @@ Source = Literal[Desk, "request"]
 # What a quoted part says of a wish, written beside the part by code: the wish is not met. Each
 # reader shows its own mark for it, from this value and never from the part's text.
 WishShown = Literal["not_met"]
+
+# What a part of a record asks of the customer, written beside the part by code: a yes to the
+# choice restated above it. Each channel finds the ask by this value and never by the part's text,
+# and shows that text or words of its own.
+Ask = Literal["confirm_choice"]
 
 
 @event(CHAT_CUSTOMER_SENT, order_per="customer_id")

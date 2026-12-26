@@ -8,11 +8,12 @@ The logs hold every tool, every record type, facts, entries stored after a turn'
 a burst, a turn failed, a call whose arguments are no JSON object, a call refused by its
 schema and a call of an unknown name (each stored with its mark), text beside calls, a call replaced
 by a later call of its turn, and one log longer than the cap on rows and than eight messages of the
-customer. On every route every call has one result, the ids are unique, and the first message after
-the instructions is the customer's; every call of an offered tool in a view is a call stored in a
-`run` entry, by its name and the bytes of its arguments, and every call of a view bears an offered
-tool's name or one of the view's own; and the window opens on a message of the customer, with
-`read_earlier_messages` reaching every entry left out.
+customer. A second log holds moves between the two channels. On every route every call has one
+result, the ids are unique, and the first message after the instructions is the customer's; every
+call of an offered tool in a view is a call stored in a `run` entry, by its name and the bytes of
+its arguments, and every call of a view bears an offered tool's name or one of the view's own; and
+the window opens on a message of the customer, with `read_earlier_messages` reaching every entry
+left out.
 """
 
 import json
@@ -30,6 +31,7 @@ from front_desk.messages import RecordType
 from litellm.litellm_core_utils.prompt_templates.factory import anthropic_messages_pt
 from litellm.llms.ollama.chat.transformation import OllamaChatConfig
 from scripted import call
+from travel_agency.events.customer import FORMS
 from trips_read import REFERENCE, proposal, trip_read
 
 OFFERED = frozenset(agent.tools.tools)
@@ -41,10 +43,13 @@ def responding(*calls: dict, text: str | None = None) -> dict:
     return {"model": scripted.MODEL, "answer": {"content": text, "tool_calls": list(calls)}}
 
 
-async def turn(talking, said: str, *responses: dict, words: str = "Noted.", id: str) -> None:
-    """One message of Anna's, answered by the responses given in order, then by `words`."""
+async def turn(
+    talking, said: str, *responses: dict, words: str = "Noted.", id: str, by: str = "say"
+) -> None:
+    """One message of Anna's, written in the chat (`say`) or by SMS (`text`), answered by the
+    responses given in order, then by `words`."""
     scripted.script(*responses, scripted.says(words))
-    await talking.say(ANNA, said, id)
+    await getattr(talking, by)(ANNA, said, id)
     await talking.settled()
     assert talking.broker.failed == [], talking.broker.failed
 
@@ -164,7 +169,7 @@ async def sent_for(view: list, monkeypatch) -> list[dict]:
     turn = agent.Turn(
         customer=SEEDED[0], trips=None, messages=None, anchor="event-1",
         day=date(2027, 2, 1), newest=history.Logged(1, datetime(2027, 2, 1, tzinfo=UTC)), told=[],
-        earliest=1, count=1,
+        earliest=1, count=1, channel="chat", form=FORMS["chat"],
     )  # fmt: skip
     await agent.front_desk.run(None, message_history=adapter.messages(view), deps=turn)
     (sent,) = handed
@@ -248,6 +253,27 @@ async def test_every_turns_history_is_valid_on_the_three_routes(talking, trips, 
     assert [made["name"] for made in replaced] == ["change_trip", "propose_selection"]
     assert types == set(get_args(RecordType))
     for said, view in await every_turns_view(talking):
+        assert_valid_on_three_routes(await sent_for(view, monkeypatch), said)
+
+
+async def test_a_window_on_two_channels_is_valid_on_the_three_routes(talking, trips, monkeypatch):
+    """A turn in the chat, a turn by SMS, and a fact told in the chat. The last view is of the fact
+    stored before the turn by SMS: it ends in the update of the move back and the fact."""
+    trips.add(ANNA, TRIP_ID, a_trip())
+    showing = responding(call("get_trip", trip_reference=REFERENCE), text="Let me look.")
+    await turn(talking, "Show my trip.", showing, id="chat-1")
+    await turn(talking, "And now?", showing, id="sms-1", by="text")
+    await talking.tell(proposal_ready(), "fact-1", correlation="chat-1")
+    await talking.settled()
+
+    views = await every_turns_view(talking)
+    first, last = talking.messages(ANNA)[3], talking.messages(ANNA)[-1]
+    assert (first["content"], first["channel"], last["channel"]) == ("And now?", "sms", "chat")
+    views.append(("And now?", history.view([*talking.messages(ANNA)[:4], last], OFFERED)))
+    for said, view in views:
+        moves = [made for each in view for made in getattr(each, "calls", ())
+                 if made.name == history.CHANNEL]  # fmt: skip
+        assert len(moves) == 2
         assert_valid_on_three_routes(await sent_for(view, monkeypatch), said)
 
 

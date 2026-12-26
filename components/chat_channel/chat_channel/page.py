@@ -16,12 +16,13 @@ channel): the customer's words, the front desk's words, or a record. An entry of
 logged to the browser's console, by its kind, and not shown. Each part of a record is an element
 of its own, and a quoted part stands in a `blockquote` marked by its `quoted_from`: a desk's text
 in quotation marks, a wish not met (`wish`) after the page's mark for it (`WISH_MARKS`), and a
-party's name in the record of what was sent under the page's label (`NAMED`). A desk is named by a
-line of the record's own, above its texts. Under the front desk's words, each `sent` item gets one
-marker, worded from the page's table by the item's `desk` and `request`, with its `reference`
-(`MARKERS`). The channel refuses a frame holding a desk, a request, a source or a mark outside the
-contracts, so the page holds no default. The script reads fields and tests no text, and sets every
-text as text, never as HTML.
+party's name in the record of what was sent under the page's label (`NAMED`). A part asking the
+customer for an answer (`ask`) is a paragraph of its own, one line below the rest, holding the
+part's own text, written by code. A desk is named by a line of the record's own, above its texts.
+Under the front desk's words, each `sent` item gets one marker, worded from the page's table by the
+item's `desk` and `request`, with its `reference` (`MARKERS`). The channel refuses a frame holding a
+desk, a request, a source, a mark or an ask outside the contracts, so the page holds no default. The
+script reads fields and tests no text, and sets every text as text, never as HTML.
 
 The socket opens first, and the stored entries are loaded once it is open, so no entry falls
 between the two. When the socket closes, the page loads the entries: a 404 means the account
@@ -79,6 +80,7 @@ PAGE = """<!DOCTYPE html>
   li.customer { background: #dbeafe; margin-left: 4rem; }
   li.agent { background: #f3f4f6; margin-right: 4rem; }
   li.record { border: 1px solid #d1d5db; margin-right: 4rem; font-size: 0.95rem; }
+  li p.ask { padding-top: 1lh; }
   p.marker { margin-top: 0.4rem; font-size: 0.85rem; color: #047857; }
   blockquote.quoted { margin: 0.3rem 0 0.3rem 1rem; padding-left: 0.5rem; border-left: 3px solid #9ca3af; }
   blockquote.wish { display: flex; gap: 0.4rem; }
@@ -126,6 +128,7 @@ function formOf(part) {
 }
 
 function partOf(part) {
+  if (part.ask) return element("p", "ask", part.text);
   if (!part.quoted_from) return element("p", "own", part.text);
   const quoted = element("blockquote", `quoted ${formOf(part)}`, "");
   quoted.dataset.quotedFrom = part.quoted_from;

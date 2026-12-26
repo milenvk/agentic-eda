@@ -3,18 +3,18 @@ tables. No rule reads a text.
 
 A handset shows the text of a message and the name of its sender, and nothing else. So a record is
 its parts, one under the other, each quoted part in the form given by its fields (`QUOTED`,
-`WISHES`), and the requests sent by a turn are one line under the model's words, below a
-separator of the channel's. The sender tells the two authors of the agency's texts apart: the front
-desk's words, written by the model, and a record, written by code. A model can write a line looking
-like the channel's: the text of a message is all of it one string, and no element marks code's part
-of it, as one does on the chat page.
+`WISHES`), an ask in the channel's own words (`ASKS`), and the requests sent by a turn are one line
+under the model's words, below a separator of the channel's. The sender tells the two authors of the
+agency's texts apart: the front desk's words, written by the model, and a record, written by code. A
+model can write a line looking like the channel's: the text of a message is all of it one string,
+and no element marks code's part of it, as one does on the chat page.
 """
 
 from collections.abc import Callable
 from typing import NamedTuple
 
 from travel_agency.conversation import Part, SentItem, parts_of, sent_of
-from travel_agency.events.customer import Desk, RequestSent, Source, WishShown
+from travel_agency.events.customer import Ask, Desk, RequestSent, Source, WishShown
 
 # The senders of the agency's texts, one for each author.
 FRONT_DESK = "Travel Agency front desk"
@@ -31,6 +31,12 @@ QUOTED: dict[Source, str] = {
 # The form of a part saying something of a wish, in words and with no symbol: a symbol outside a
 # phone's own alphabet shortens every segment of a real SMS.
 WISHES: dict[WishShown, str] = {"not_met": "Not met: {}"}
+# The words of an ask, in place of the part's own, short and with no symbol. A yes in the
+# next message passes the choice on from any channel, so the words name none.
+ASKS: dict[Ask, str] = {
+    "confirm_choice": "Reply YES in your next message to pass this choice on to the booking desk. "
+    "It is not passed on before then."
+}
 
 SEPARATOR = "--"
 
@@ -87,6 +93,8 @@ def _marker(item: SentItem) -> str:
 
 
 def _part(part: Part) -> str:
+    if part.ask is not None:
+        return ASKS[part.ask]
     if part.quoted_from is None:
         return part.text
     form = QUOTED[part.quoted_from] if part.wish is None else WISHES[part.wish]

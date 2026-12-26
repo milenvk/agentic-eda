@@ -15,7 +15,7 @@ This document fixes the contract-level specification for the Customer Relations 
 (`TripsView`), and the collaborating edges introduced from Chapter 4 through Chapter 15. Where
 `02_workflows_and_events.adoc` fixes event ownership and workflow order, this document fixes the
 HTTP, WebSocket, and MCP surfaces, exact Pydantic payload schemas, LLM tool contracts,
-outbound channel routing matrix, progressive feature flags, and twelve
+the form of each channel, outbound channel routing matrix, progressive feature flags, and twelve
 end-to-end scenario invariants.
 
 === Component Boundaries and Naming
@@ -183,9 +183,9 @@ any other message still waiting.
   that turn ends (`FrontDesk`, What a model turn answers and reads), so its frame comes then.
 * **The frame:** one shape for the socket and for the stored-messages route, built by one
   function from the stored row's fields: `{seq, kind, text}`, with a record's `parts`, each
-  `{text, quoted_from, wish}`, and an `agent` entry's `sent` items, each
-  `{desk, request, reference}` (`quoted_from`, `wish` and `reference` left out where they are
-  None). `text` is the row's `content`. A `customer` frame on the sending
+  `{text, quoted_from, wish, ask}`, and an `agent` entry's `sent` items, each
+  `{desk, request, reference}` (`quoted_from`, `wish`, `ask` and `reference` left out where they
+  are None). `text` is the row's `content`. A `customer` frame on the sending
   page's socket holds `client_msg_id` too. The frame holds no event type and no event id: the chat shows no events. The channel's one
   table of kinds names the kinds shown (`customer`, `agent` and `record`) and the kind hidden
   (`run`): a row of the kind `run` is sent on no route and in no frame, and a row of no kind,
@@ -195,8 +195,9 @@ any other message still waiting.
   it is built: `desk` is a `Desk`, `request` a `RequestSent`, their pair one of `SENT_TO`, and
   `quoted_from` one of the library's sources of a quoted part (`Source`: a `Desk`, or `request`,
   the source of a party's name in the record of what was sent) or None, `wish` its one value
-  (`WishShown`: `not_met`) or None, and a row holding any other value raises, so the page's
-  tables hold a row for each value of a frame and the page holds no default.
+  (`WishShown`: `not_met`) or None, `ask` its one value (`Ask`: `confirm_choice`) or None, and a
+  row holding any other value raises, so the page's tables hold a row for each value of a frame
+  and the page holds no default.
 * **The page:** One function places an entry among the others by its `seq`. A message sent
   from the page stands, until its frame comes, after every entry holding a `seq`; the frame
   naming its `client_msg_id` gives its element the `seq` and the place, and adds no second one.
@@ -205,8 +206,9 @@ any other message still waiting.
   to the browser's console, by its kind, and not shown. Each part of a record is an element
   of its own, and a quoted part stands in an element marked by its `quoted_from`: a desk's text
   in quotation marks, a wish not met after a red cross, chosen from the part's `wish`, and a
-  party's name under the page's label for the request. The desk is named by a line of the
-  record's own text above them. Under the front desk's words, the page
+  party's name under the page's label for the request. The part asking for an answer (`ask`) is a
+  paragraph of its own, one line below the rest, in the Front Desk's words. The desk is named by
+  a line of the record's own text above its texts. Under the front desk's words, the page
   writes one marker for each `sent` item, worded from the page's table by the item's `desk` and
   `request`, with the item's `reference`. The script reads fields and tests no text: an element,
   a part's place and a marker each come from a field, never from a word of the entry. Every text
@@ -314,7 +316,8 @@ SMS does, and the chapter's README explains those lines.
   (`Travel Agency front desk <frontdesk@agency.local>`). The subject line of an `agent` entry
   holds one marker for each `sent` item, written by the channel from the item's fields
   (`[QFREML] Sent to the booking desk: a change of trip`), a field of the mail written by no
-  model.
+  model. The channel's form, with its greeting and its signature, is ruled in Channel Forms,
+  below.
 
 === `SmsChannel` (`components/sms_channel/`, `customer`, Debut ch 4)
 
@@ -368,10 +371,12 @@ SMS does, and the chapter's README explains those lines.
   channel's own tables. A record is its parts, one a line: code's text as it is, a desk's text
   in quotation marks, a party's name after its label, and a wish given up after "Not met:", in
   words, since a symbol outside a phone's own alphabet would shorten every segment of a real
-  SMS. An SMS has no field outside its text, so the channel appends the markers of an `agent`
-  entry's `sent` items as one short line after the model's words, under a separator of its own
-  (`Sent: a change of trip K7M2QX (booking desk)`). What it leaves, on SMS
-  alone: a model can write a line looking like the channel's, since a text has no element.
+  SMS. A part asking for an answer is worded by the channel from its `ask` ("Reply YES in your next
+  message to pass this choice on to the booking desk. It is not passed on before then."), in place
+  of the part's own text. An SMS has no field outside its text, so the channel appends the markers
+  of an `agent` entry's `sent` items as one short line after the model's words, under a separator of
+  its own (`Sent: a change of trip K7M2QX (booking desk)`). What it leaves, on SMS alone: a model
+  can write a line looking like the channel's, since a text has no element.
 * **Segments:** Texts up to `160` characters send as one segment; texts
   exceeding `160` characters split greedily on word boundaries into ordered segments prefixed
   `"k/N "` with each complete segment (prefix included) at most `160` characters, whatever the
@@ -388,14 +393,16 @@ SMS does, and the chapter's README explains those lines.
   terminal (`web_chat.py`) indents every line of an entry's text under the label of its kind,
   so column 0 holds code's labels and markers alone, and it writes the markers of an `agent`
   entry at column 0 under a label of their own: words of the model copying a marker stand
-  indented, as words. A record of what was sent is printed as every record is, each party's
-  name a quoted part after the terminal's label for the request, on the same line. Every
-  character it prints from an entry's text (the model's words, and a record's parts, a quoted part among them) is a
-  printable character or the line break, the
-  line feed: the allowed set is named by its members, the characters accepted by Python's
-  `str.isprintable` and the line feed, in the one function printing a line of an entry
-  (`printed`, called by `shown` for every line), never
-  by the classes refused. Any other character is printed in its escaped form (`\u202e`), so no
+  indented, as words. The part of a record asking for an answer stands under a label of its own
+  at column 0, chosen from the part's `ask` ("The agency asks for a yes to this choice:"), so
+  the demo's scripted customer finds the ask by the label and reads no sentence of the record. A
+  record of what was sent is printed as every record is, each party's name a quoted part after
+  the terminal's label for the request, on the same line. Every character it prints from an
+  entry's text (the model's words, and a record's parts, a quoted part among them) is a
+  printable character or the line break, the line feed: the allowed set is named by its members,
+  the characters accepted by Python's `str.isprintable` and the line feed, in the one function
+  printing a line of an entry (`printed`, called by `shown` for every line), never by the
+  classes refused. Any other character is printed in its escaped form (`\u202e`), so no
   character of an entry's text moves the cursor, brings a line back to column 0 or reorders a
   line, and none is hidden from the reader. Code's labels and markers are printed unchanged. SMS
   is the one rendering with no such place, since a handset shows the text alone.
@@ -444,7 +451,9 @@ unanswered so `Activator` raises `NoAnswer`/`RejectedAnswer` for redelivery).
   `model.py`, sending each request to `litellm.acompletion` and passing the provider's token
   usage into PydanticAI's usage, `PYDANTIC_AI_NO_BANNER=1`) with zero customer HTTP or WebSocket routes (plus Chapter 15's
   CloudEvents push route on `eda.attach`). Its instructions are the prompt file
-  `prompts/front_desk.v1.md`.
+  `prompts/front_desk.v1.md`, whose last line renders a second one,
+  `prompts/front_desk_form.v1.md`, where the form of the turn's channel limits a reply (What a
+  turn is given beside the messages, below).
 * **Model:** configuration, never fixed by the designs (`04_implementation_design.adoc`):
   `FRONT_DESK_MODEL`, else `LLM_MODEL`, read from `.env`. With no model named, the Front Desk
   refuses to start, as the Planner and the Booking agent do (`04_implementation_design.adoc`,
@@ -532,8 +541,9 @@ unanswered so `Activator` raises `NoAnswer`/`RejectedAnswer` for redelivery).
   and stays there when the turn fails. Chapter 5's `EmailCustomerSent`
   is stored and handled in the same two activations: `MessageReceived` is the one event
   announcing a stored message of any channel, and names the channel. A channel joins by its two
-  events in the activator's declaration and a row in each of the two tables: no code of the
-  Front Desk decides on a channel's name, and an entry on a channel of no table raises.
+  events in the activator's declaration, a row in each of the two tables, its form in the contracts
+  (Channel Forms, below), and its name in the prompt's rule on the channels: no code of the Front
+  Desk decides on a channel's name, and an entry on a channel of no table raises.
 * **What a model turn answers and reads:** A turn answers every message of the customer not
   yet answered, in one reply: each message above the `Customer`'s answered mark
   (`answered_seq`), up to the newest stored when the turn runs. Its commit sets the mark to
@@ -614,19 +624,31 @@ unanswered so `Activator` raises `NoAnswer`/`RejectedAnswer` for redelivery).
     update, or in the call it was written from and otherwise as the agency system's; the type
     of every record is looked up, shown in a call or not, and a type missing from the table
     raises. The names of the calls of the view's own (the agency's system, the three desks'
-    updates, and the stub of a call not replayed) stand in one list, apart from every tool's. No tool of the model's bears one of these four names,
-    and the prompt says that the desks and the agency's system send those results and the
-    model never calls them.
+    updates, the update of a move between channels, and the stub of a call not replayed) stand in
+    one list, apart from every tool's. No tool of the model's bears one of these names, and the
+    prompt says that the agency's system writes those results and the model never calls them.
+  - *A move between channels.* The conversation is one across the channels, and the model is told
+    the channel of every entry. The channel of the newest message answered is stated at the end
+    of the prompt (What a turn is given beside the messages, below). Where an entry shown stands
+    on another channel than the entry shown before it, the view holds an update before it:
+    a call of `channel_update` with no argument, its result two typed values and no sentence,
+    `moved_from` and `moved_to`. A record shown in the answer of its call is no entry shown apart,
+    so it marks no move. No update stands before the first entry shown, so a view still opens on
+    the customer's words, and the view of a window on one channel holds none. An update stands
+    directly before the first entry on the new channel and never after it, so a view ends as it
+    would on one channel.
   - *The log in order.* The history is the log as it stands, in order: the unanswered
     messages come last, and a fact stored between them or after them stands at its place, as
-    its desk's update. No entry is moved and none is marked.
+    its desk's update. No entry is moved, and none is marked as answered or unanswered; the update
+    of a move between channels is a call beside the entries.
   - *A call no route takes again.* A call of a name no longer offered, and a call whose stored
     arguments are no JSON object, are each shown as a stub: a call of `call_not_replayed`
     naming the call made, its result the answer shown for any call, the records written from
     it and the later call replacing it included. A route may refuse a past call of a
     tool not offered, and `ollama_chat/` parses a past call's arguments as JSON.
-  - *Ids.* Each call's id is generated from the entry's `seq` and the call's position, so a
-    turn run again on an unchanged log sends the same request, byte for byte.
+  - *Ids.* Each call's id is generated from the entry's `seq` and the call's position, counted
+    from 1, with 0 for the update of a move leading to the entry, so a turn run again on an
+    unchanged log sends the same request, byte for byte.
   - *The adapter.* One module (`front_desk/adapter.py`) maps the view's plain shape into
     PydanticAI's messages, and a run's new messages into the steps of a `run` entry, each call
     by the order of its response. Beside `model.py`, it is the only module importing
@@ -646,27 +668,35 @@ unanswered so `Activator` raises `NoAnswer`/`RejectedAnswer` for redelivery).
   before the second message is read; the approved choice can still be changed by a later
   request, as any approved trip can (Scenario 5, below). The tool `read_earlier_messages`
   returns the 20 entries before the earliest entry already shown to the turn, each with its
-  `kind`, so a long conversation can be read as far back as the turn needs; it reads through
-  `StateView.find(customer_id=..., last=...)` with a larger `last` and returns the part not yet
-  shown, so `find` needs no range. Two things do not depend on the conversation's length: a
+  `kind` and its `channel`, so a long conversation can be read as far back as the turn needs
+  (the reading of that `channel` by the model is not measured: no case of the evaluation calls
+  the tool); it reads through `StateView.find(customer_id=..., last=...)` with a larger `last`
+  and returns the part not yet shown, so `find` needs no range. Two things do not depend on the
+  conversation's length: a
   trip's facts come from `TripsView` through the trip tools, and a pending selection and the
   customer's standing preferences are on the `Customer`. Summaries and recall across months
   are Chapter 15's subject and are not built here. A newer message never supersedes a running
   turn: it is stored after the turn, by the order of the customer's key, and answered by the
   next turn.
-* **What a turn is given beside the messages:** two values, written by code into the
-  instructions as the variables `today` and `customer` of the prompt file, in its last lines,
-  after its fixed text (`04_implementation_design.adoc`, Prompts as Configuration).
+* **What a turn is given beside the messages:** four values, written by code into the
+  instructions as the variables `today`, `customer`, `channel` and `form` of the prompt file, in
+  its last lines, after its fixed text (`04_implementation_design.adoc`, Prompts as Configuration).
   `today` is the day of the newest message answered, written as its date and its day of the
   week: the date, in UTC, of the `created_at` of that stored message, which is the
   `time` stamped by its channel on its event (What `created_at` is, below), and never the
   clock of the activation. `customer` is the customer's `full_name` (`Customer` Aggregate and
-  Seeding, below). Without the day, "10 to 17 May" would take its year from the model's
+  Seeding, below). `channel` is the channel of the newest message answered, where the whole reply
+  goes, by the contracts' value (`chat` or `sms`). `form` is the text of a prompt file of its own
+  (`prompts/front_desk_form.v1.md`), one sentence with one variable, the most characters of the
+  model's words, and it is empty where the channel's form holds no limit (Channel Forms, below):
+  code passes the number and writes no word of instruction, and reads the form's field, never the
+  channel's name. Without the day, "10 to 17 May" would take its year from the model's
   memory, and the Booking agent refuses a date not after today; with it, a date stated with
   no year is the first such date after `today`. Without the name, "a trip for me" names no
-  party; with it, the party is named after the customer. Nothing else from outside the
-  messages and the tools is given to a turn in Chapter 4; the customer's standing
-  preferences come with Chapter 7.
+  party; with it, the party is named after the customer. Without the channel, a turn answering
+  messages of two channels is not told where its one reply is read. Nothing else from outside the
+  messages and the tools is given to a turn in Chapter 4; the customer's standing preferences come
+  with Chapter 7.
   - *Why the message's day, and not the clock:* a turn run again, or a message delivered
     again, is given the same text, so a scripted rule matching the instructions by their
     content answers it the same; a message answered from a backlog reads "tomorrow" by the
@@ -880,9 +910,10 @@ unanswered so `Activator` raises `NoAnswer`/`RejectedAnswer` for redelivery).
   order, each part with its `text`, its `quoted_from` (None for code's own text;
   `booking_desk`, `destination_desk`, or `support_desk` for a free text of that desk, and
   `request` for a party's name in the record of what was sent, on one
-  line), and its `wish` (`not_met` for the words of a wish or a liking not met, None for any
-  other part). `content` stays the whole text: for a record, its parts joined by code, one under
-  the other, each quoted part on a line of its own: a desk's text in quotation marks, a wish not
+  line), its `wish` (`not_met` for the words of a wish or a liking not met, None for any
+  other part), and its `ask` (`confirm_choice` for the part asking for a yes to the choice
+  restated, None for any other part, and refused by the validator on a quoted part).
+  `content` stays the whole text: for a record, its parts joined by code, one under the other, each quoted part on a line of its own: a desk's text in quotation marks, a wish not
   met after a red cross, and a party's name of the request after code's label (`Name:`), the join
   checked by the validator; for an `agent` entry, the model's words
   alone. A `run` entry is outbound, its `content` empty, and holds `steps: list[Step]`, the
@@ -1519,11 +1550,11 @@ difference of the change, by What a staging tool answers, below.
     `before_record`, the customer's message sent before the record of the choice awaiting, with
     its option (`held`); or `nothing_held`.
 12. `read_earlier_messages() -> list` (ch 4): Returns the 20 stored entries before the earliest
-    entry already shown to the turn (`FrontDesk`, What a model turn answers and reads), each
-    with its `seq`, its `kind`, and its author set by its `kind`: the customer's words; a record
-    from the agency's system; the model's words from the front desk, with the desk, request and
-    reference of each request sent; and a turn's calls, each by its name and arguments, with
-    no answer.
+    entry already shown to the turn (`FrontDesk`, What a model turn answers and reads), each with
+    its `seq`, its `kind`, its author set by its `kind`, its `channel`, and its time: the customer's
+    words; a record from the agency's system; the model's words from the front desk, with the desk,
+    request and reference of each request sent; and a turn's calls, each by its name and arguments,
+    with no answer.
 13. `save_preference(note: str, replaces_index: int | None = None) -> dict` (ch 7, behind
     `PREFERENCES_ENABLED=1`): Updates `Customer.preferences` in memory and stages
     `customer.PreferencesUpdated`.
@@ -2377,6 +2408,10 @@ alone, leave with it: no operation names them, and the customer is not asked abo
 * *One question for every unknown piece.* Where any needed piece is unknown, one reply asks
   for all of them together, in the customer's terms: who travels together, the rooms, a
   child's age, the city of departure, a budget.
+  A channel limiting the reply's length changes the wording and never the questions: the reply
+  still asks for every unknown piece (Channel Forms, below). What this leaves: a question dropped
+  to keep within the limit is caught by no check of words. The evaluation reads the calls and the
+  length of a reply, and its wording is read by eye.
 * *Nothing settled by a rule is asked.* The question asks for no ruled piece (Each piece,
   above), such as a name or a limit's firmness.
 * *The question also invites, and requires none of it:* preferences that matter (cabin class,
@@ -2539,9 +2574,12 @@ Which Proposal a Reply Names, above.
     reference, the option's picks, each under its item's number, what each pick breaks, its
     total, the wishes given up, and each soft limit passed with its amounts, its budget named
     from the limit's own coverage as the proposal's message names it: Outbound Channel Routing
-    Matrix, What a proposal or a question tells), and the model's words of the restating turn
-    follow it as its `agent` entry, marking each request staged in it by a `sent` item, as
-    every turn does;
+    Matrix, What a proposal or a question tells), in full on every channel, since the customer
+    commits to every pick and every date of it. It ends in the ask: one part of code's own, joined
+    to no other text, with its field `ask` set to `confirm_choice`. A channel finds the ask by that
+    field and may word it in its own form, and no reader knows it by its words. The model's words of
+    the restating turn follow it as its `agent` entry, marking each request staged in it by a `sent`
+    item, as every turn does;
   - *sent:* a turn calling `confirm_selection` on a selection loaded and sendable stages
     `booking.OptionSelectionRequested`, and its commit stores a record of the choice sent,
     naming the request's id and the record of the choice awaiting, and clears the pending
@@ -2648,8 +2686,19 @@ turn's record.
   the moment of its handover by the gateway, so a "yes" texted before the record and handed over
   after it, late or again after a failure, confirms too. A question between the record and the "yes" ends the choice, which costs the customer one round, and
   the customer is told. The exact variants (the page reporting the messages shown to the
-  customer, a code in the record, a button) are not built; a button could be added later with
-  no change to the state, as one more caller of the one function sending a choice.
+  customer, a code in the record, a button) are not built in Chapter 4.
+* **A confirmation by a click (ch 5):** a channel able to show a link or a button may render the
+  ask as one, from the part's `ask`, beside the confirmation in words. A click is then a typed
+  confirmation, with no reading by a model:
+  - One event of the customer context for a click of any channel, keyed by the customer and
+    naming the record of the choice awaiting by its `seq`. The channel of the click is named by
+    the event's `source`, so a channel added later adds no event of its own.
+  - It is handled by the function sending a choice for `confirm_selection`, under the same guard:
+    the choice clicked is the pending one, its record committed before the click. A click on a
+    choice sent, ended or replaced sends nothing, and the customer is told so.
+  - A link holds a token generated with the ask and kept with the pending choice, never the
+    customer's id or the proposal's reference in its place, since either can be guessed. The token
+    ends with the choice, whatever ends it.
 
 === Shared `_handlers_for(event_type)` Poll Filtering
 
@@ -2717,6 +2766,104 @@ whose reservation stands, and only the other items are planned again. After
 guard refuses a selection or a rejection on a trip with nothing awaiting the customer, never a
 request asked for by the workflow, and never a change, which reopens an approved trip.
 
+== Channel Forms
+
+A channel changes form, never substance. Each channel has a reader of its own: a chat page shows
+marks and paragraphs, a phone shows one string of text, sent and paid for by the segment, and a
+mail is read as a letter. So the same content is written longer or shorter, and a field is shown as
+a mark, a label or a sentence. Whatever is asked of the customer, refused, told as not sent, or
+passed on to a desk is the same on every channel, and so are the two messages of a selection.
+
+One Front Desk writes for every channel, from one conversation, and each form is data. Three
+other designs were rejected: a Front Desk for each channel, which splits one conversation; a
+model in a channel rewriting the Front Desk's words, which adds a second author with no knowledge
+of the facts; and a version of each text for every channel written in each turn, since an entry
+stands on one channel and the others would be read by nobody.
+
+* **The form declared:** the customer context's contracts hold a class `Form` and a table `FORMS`
+  keyed by channel (`travel_agency/events/customer.py`). A form states two values, and the Front
+  Desk reads both before it writes: `reply_characters`, the most characters of the model's words
+  in a turn, or none for no limit; and `records` (`full` or `brief`), how the record of a fact is
+  written. A channel not built declares no form.
++
+[cols="2,1,1,3", options="header"]
+|===
+| What the form rules | Chat (ch 4) | SMS (ch 4) | Email (ch 5)
+
+| The model's words (`reply_characters`)
+| no limit
+| at most 320 characters
+| declared with the channel in Chapter 5
+
+| The record of a fact (`records`)
+| `full`
+| `brief`
+| declared with the channel in Chapter 5
+
+| Around the text, written by the channel's code
+| none
+| numbered segments of 160 characters
+| a subject, a greeting by the customer's name, and the agency's signature
+
+| A wish not met
+| a red cross
+| "Not met:"
+| "Not met:"
+
+| The requests sent by a turn
+| a marker for each, under the words
+| one line under the words
+| markers in the subject
+
+| The ask for a yes to a choice
+| a paragraph of its own, in the Front Desk's words
+| the channel's own words, "Reply YES in your next message ..."
+| the channel's own words, and a link once a click confirms (Confirming a Selection, above)
+|===
+
+* **What the Front Desk writes to the form:** the model's words and the record of a fact. The limit
+  of the model's words is given to the model as the fourth value of its prompt (`FrontDesk`, What a
+  turn is given beside the messages), and the brief record is written by the one function writing
+  the record of a fact, from the form's field. An entry stands on one channel, so its record is
+  written once, in that channel's form, and the text stored is what the customer was told and what
+  the model reads from then on; a field worded by the channel, the ask among them, changes no fact
+  of it. No row marks what was left out.
+* **What a channel does alone:** it shows the row's fields by means of its own: the mark of a wish
+  not met, the marker of a request sent, the place of an ask or its wording, the sender, and the
+  segments. No channel reads a text to decide any of it, and none asks the Front Desk for a
+  rendering.
+* **What brief leaves out:** the details of a proposal's options, and nothing else.
++
+[cols="2,3,3", options="header"]
+|===
+| Fact | Told on every form | Left out of a brief record
+
+| `ProposalReady`
+| the proposal's reference and its number of options; of each option its number, its total, its
+  label, the wishes given up, and each soft limit passed with its amount; the suggestions, in full
+| of each option: the rationale, the picks with what each pick does not meet, and the validity of
+  its prices
+
+| every other fact
+| all of it
+| nothing
+|===
++
+The customer weighs options by their totals, their labels, the wishes given up and the limits passed
+by each, and asks for the rest: the prompt tells the model that a proposal's update holds what the
+customer was shown, and that a question about what it leaves out is answered from this turn's
+`get_trip`, which shows every proposal of the trip in full.
+* **What is always in full:** whatever the customer confirms or corrects. The restatement of a
+  choice names every pick and every date, since the customer commits to them; the record of what
+  was sent shows each part of a new trip or a change, since a value filled by code is corrected
+  from it; and the wishes of a new trip are told as read, since one sentence of the customer
+  corrects a reading.
+* **What the form leaves:** the 320 characters are an instruction to the model and not a
+  guarantee. A longer reply is sent whole, in more segments: no code cuts the model's words, since
+  a cut could remove a question or a refusal. The prompt says that only the wording gives way, and
+  no check of words catches a question dropped to keep within the limit (Collecting a Request, The
+  question, and what follows).
+
 == Outbound Channel Routing Matrix
 
 The Front Desk holds one conversation per customer, across the channels, and each of its
@@ -2782,15 +2929,22 @@ matrix are the facts as their owning contexts publish them.
   fact's own requirements (a stay by its city and its dates, a flights item by each journey's
   origin, destination, and date), since no earlier message showed the customer the items'
   numbers. So the customer sees how the wishes were read, and one sentence corrects a reading.
+  For that reason the wishes as read are told in full on every channel, in brief records too
+  (Channel Forms, above).
   `booking.TripChanged` is told on no channel in Chapter 4: the Front Desk consumes the facts
   listed under Subscribed events, above, and so the reading after a change reaches the
   customer on asking, from the model's call of `get_trip`, or in a later proposal's wishes
   given up.
 * **What a proposal or a question tells:** A message delivering `ProposalReady` tells each
-  option with its picks, each under its item's number, what each pick breaks, its total, the
-  wishes given up, and every soft limit passed by it with the amount, and then the proposal's
-  suggestions, each by its number in the list, its label, and its summary; a message
-  delivering `ClarificationRequested` tells the question and its suggestions the same way. A
+  option with its label, its rationale, its picks, each under its item's number, what each pick
+  breaks, its total, the wishes given up, every soft limit passed by it with the amount, and the
+  validity of its prices, and then the proposal's suggestions, each by its number in the list,
+  its label, and its summary; a message delivering `ClarificationRequested` tells the question
+  and its suggestions the same way. That is the record in full, the chat's. On a channel with
+  brief records, SMS in Chapter 4, each option is told by its number, its total, its label, the
+  wishes given up and every soft limit passed, and its rationale, its picks with what each
+  breaks, and the validity of its prices are left out; the suggestions, and a question, are told
+  in full there too (Channel Forms, above). A
   wish given up is told on one quoted line, by its own words and, in brackets, by the names of
   the parties left without it ("a quiet hotel (for David)"), after the channel's own mark (a red
   cross in the chat, "Not met:" by SMS), both
@@ -2807,14 +2961,14 @@ matrix are the facts as their owning contexts publish them.
   alone is told by the limits passed, as above. An option's notes (what its picks break, the
   wishes given up, the limits passed, and what it trades) belong to that option alone, and a
   reply never tells them of another option.
-  The restatement of a selection tells its picks, its wishes given up and its limits passed the
-  same way (Confirming a Selection, above). An item is named by its number in these texts, so
-  the
-  Booking agent's own texts naming an item by number (a suggestion's label and summary, a
-  refusal's reason) read against the picks shown, and two stays in one city are told apart.
-  What it leaves: a question and a refusal show no pick, so the customer reads their numbers
-  against the picks of the trip's earlier proposal, where there was one, and the model
-  answers which item a number names from `get_trip`, which shows every item by its number.
+  The restatement of a selection tells its picks, its wishes given up and its limits passed as
+  the full record does, on every channel (Confirming a Selection, above). An item is named by its
+  number in these texts, so the Booking agent's own texts naming an item by number (a
+  suggestion's label and summary, a refusal's reason) read against the picks shown, and two
+  stays in one city are told apart. What it leaves: a question, a refusal and a proposal told in
+  brief show no pick, so the customer reads their numbers against the picks of the trip's
+  earlier proposal, where one was told in full, and the model answers which item a number names
+  from `get_trip`, which shows every item by its number.
   The customer approves an option (`propose_selection`, then `confirm_selection`), which
   plans nothing, or takes a suggestion (`take_suggestion`), which is a change of
   requirements (Conversational Tools, above).
@@ -2846,7 +3000,9 @@ matrix are the facts as their owning contexts publish them.
   subject line on mail, and in one appended line on SMS (`EmailChannel`; `SmsChannel`). On a
   reader taking one string, as mail and SMS take the body alone, a quoted part stands in the
   text on a line of its own, in quotation marks or, for a wish given up, after the words "Not
-  met:", below the line naming its desk, and so reads as quoted, not as code's own words.
+  met:", below the line naming its desk, and so reads as quoted, not as code's own words. The length
+  of the model's words and of the record of a fact follows the channel's form, and the wording of an
+  ask is the channel's own (Channel Forms, above).
 * **A workflow holding no reply:** Nothing is told through a portal channel. A
   request sent by `WebPortal` has no `agent` entry under its correlation id, so its outcome
   is told on no channel, and the portal page shows it by reading the trip from `TripsView`

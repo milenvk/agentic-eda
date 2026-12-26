@@ -469,12 +469,18 @@ UNKNOWN_VALUES = {
     "request": {"kind": "agent", "sent": [{"desk": "booking_desk", "request": "refund"}]},
     "pair": {"kind": "agent", "sent": [{"desk": "support_desk", "request": "new_trip"}]},
     "source": {"kind": "record", "parts": [{"text": "Hi", "quoted_from": "front_desk"}]},
-    "wish": {"kind": "record", "parts": [{"text": "Hi", "quoted_from": "booking_desk", "wish": "met"}]},
+    "wish": {
+        "kind": "record",
+        "parts": [{"text": "Hi", "quoted_from": "booking_desk", "wish": "met"}],
+    },
+    "ask": {"kind": "record", "parts": [{"text": "Hi", "ask": "pay"}]},
 }
 
 
 @pytest.mark.parametrize("fields", UNKNOWN_VALUES.values(), ids=UNKNOWN_VALUES)
-def test_a_row_naming_a_desk_a_request_a_pair_a_source_or_a_mark_unknown_to_the_contracts_raises(fields):
+def test_a_row_naming_a_desk_a_request_a_pair_a_source_a_mark_or_an_ask_unknown_to_the_contracts_raises(
+    fields,
+):
     """The page's tables hold a row for each value of the contracts, so a frame holding any
     other value is never built."""
     with pytest.raises(ValidationError):

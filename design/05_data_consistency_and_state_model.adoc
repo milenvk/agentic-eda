@@ -215,7 +215,10 @@ message's event, so a redelivery publishes it once. The activation of
 stores the turn's entries, each with the next `seq`, and publishes one
 `customer.ChatFrontDeskSent` or `customer.SmsFrontDeskSent` for each customer-facing entry. A
 turn writes on one channel, that of the newest message answered, whatever the channels of the
-others (`06_customer_relations.adoc`, Outbound Channel Routing Matrix). The customer's messages
+others (`06_customer_relations.adoc`, Outbound Channel Routing Matrix). It reads one log across
+the channels, so what was said on one holds on the other: its view of the log marks each move of
+the conversation to another channel, from the `channel` of the stored entries, and nothing more is
+stored for it (`06_customer_relations.adoc`, `FrontDesk`). The customer's messages
 and `MessageReceived` are keyed by the customer on one topic, so a customer's two activations do
 not overlap, and a second message sent during a model turn is stored when that turn ends. The
 customer's message is in the store before the model runs, and stays there when the turn fails. A

@@ -383,7 +383,7 @@ async def test_a_restating_turn_marks_its_requests_on_the_entry_after_the_record
 
 def test_earlier_messages_tell_each_entry_by_its_kind_and_its_author():
     """`read_earlier_messages` returns a record from the agency's system and the model's words
-    from the front desk with the fields of each request sent, each with its kind."""
+    from the front desk with the fields of each request sent, each with its kind and its channel."""
     at = "2027-02-01T09:00:00Z"
     item = {
         "desk": "support_desk",
@@ -392,25 +392,59 @@ def test_earlier_messages_tell_each_entry_by_its_kind_and_its_author():
         "event_type": "support.SupportRequested",
         "event_id": "e-1",
     }
-    customer = {"seq": 1, "created_at": at, "direction": "inbound", "content": "A refund.",
-                "kind": "customer"}  # fmt: skip
-    words = {"seq": 2, "created_at": at, "direction": "outbound", "content": WORDS,
-             "kind": "agent", "sent": [item]}  # fmt: skip
-    record = {"seq": 3, "created_at": at, "direction": "outbound", "content": "Proposal ready.",
-              "kind": "record", "record_type": "fact_received"}  # fmt: skip
-    asked = {"seq": 4, "created_at": at, "direction": "inbound", "content": "And now?",
-             "kind": "customer"}  # fmt: skip
+    customer = {
+        "seq": 1,
+        "created_at": at,
+        "channel": "chat",
+        "direction": "inbound",
+        "content": "A refund.",
+        "kind": "customer",
+    }
+    words = {
+        "seq": 2,
+        "created_at": at,
+        "channel": "chat",
+        "direction": "outbound",
+        "content": WORDS,
+        "kind": "agent",
+        "sent": [item],
+    }
+    record = {
+        "seq": 3,
+        "created_at": at,
+        "channel": "sms",
+        "direction": "outbound",
+        "content": "Proposal ready.",
+        "kind": "record",
+        "record_type": "fact_received",
+    }
+    asked = {
+        "seq": 4,
+        "created_at": at,
+        "channel": "sms",
+        "direction": "inbound",
+        "content": "And now?",
+        "kind": "customer",
+    }
 
     read = [
         entry for message in (customer, words, record, asked) for entry in [history.entry(message)]
     ]
 
     assert read == [
-        {"seq": 1, "kind": "customer", "from": "customer", "at": at, "text": "A refund."},
+        {
+            "seq": 1,
+            "kind": "customer",
+            "from": "customer",
+            "channel": "chat",
+            "at": at,
+            "text": "A refund.",
+        },
         {
             "seq": 2,
             "kind": "agent",
             "from": "front desk",
+            "channel": "chat",
             "at": at,
             "text": WORDS,
             "sent": [{"desk": "support_desk", "request": "help", "reference": None}],
@@ -419,10 +453,18 @@ def test_earlier_messages_tell_each_entry_by_its_kind_and_its_author():
             "seq": 3,
             "kind": "record",
             "from": "agency's system",
+            "channel": "sms",
             "at": at,
             "text": "Proposal ready.",
         },  # fmt: skip
-        {"seq": 4, "kind": "customer", "from": "customer", "at": at, "text": "And now?"},
+        {
+            "seq": 4,
+            "kind": "customer",
+            "from": "customer",
+            "channel": "sms",
+            "at": at,
+            "text": "And now?",
+        },
     ]
 
 

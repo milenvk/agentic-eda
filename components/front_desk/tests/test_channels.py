@@ -9,6 +9,10 @@ Front Desk):
   message starting the workflow was written; with no reply, it is told on no channel;
 - a choice restated on one channel is confirmed on the other, since the rule of a "yes" is one of
   `seq` and time;
+- the turn is told the channel of the newest message answered and that channel's form, and its
+  history names each move between the channels;
+- a proposal is told in the form of the channel it is told on, and a choice is restated in full
+  on every channel;
 - the tables keyed by channel hold the same channels, and an entry on a channel of no table fails
   its activation, storing nothing.
 
@@ -16,16 +20,26 @@ Where a test shows that nothing is told, or that telling raises, it then supplie
 missing and shows the fact told.
 """
 
+import ast
+import json
+import pathlib
 import typing
 
 import pytest
 import scripted
 from conftest import ANNA, iso
-from facts import TRIP_ID, option, support_ticket_resolved, the_picks, trip_created
-from front_desk import turns
+from facts import (
+    TRIP_ID,
+    option,
+    proposal_ready,
+    support_ticket_resolved,
+    the_picks,
+    trip_created,
+)
+from front_desk import agent, history, records, turns
 from front_desk.customer import SEEDED
 from scripted import call
-from travel_agency.events.customer import Channel, MessageReceived
+from travel_agency.events.customer import FORMS, Channel, MessageReceived
 from trips_read import REFERENCE, proposal, trip_read
 
 ON_CHAT, BY_SMS = "customer.ChatFrontDeskSent", "customer.SmsFrontDeskSent"
@@ -213,7 +227,7 @@ async def test_a_fact_routed_to_a_channel_of_no_table_fails_and_with_a_row_it_is
     desk, monkeypatch
 ):
     """Email is a channel of the contracts with no event announcing it: the activation fails,
-    storing nothing. With a row in the table, the same fact is told."""
+    storing nothing. With a row in each table, the same fact is told."""
     await the_reply(desk, "email")
     await desk.tell(trip_created(), "fact-1", correlation="flow-1")
     await desk.settled()
@@ -224,11 +238,102 @@ async def test_a_fact_routed_to_a_channel_of_no_table_fails_and_with_a_row_it_is
     assert len(desk.messages(ANNA)) == 1
 
     monkeypatch.setitem(turns.ANNOUNCED, "email", turns.ANNOUNCED["chat"])
+    monkeypatch.setitem(FORMS, "email", FORMS["chat"])
     await desk.tell(trip_created(), "fact-2", correlation="flow-1")
     await desk.settled()
 
     assert [m["channel"] for m in desk.messages(ANNA)] == ["email", "email"]
     assert len(desk.answered("fact-2")) == 1
+
+
+# --- the channel's form, and the channel told to the model
+
+
+@pytest.mark.parametrize("publish, channel", [("say", "chat"), ("text", "sms")])
+async def test_a_proposal_is_told_in_the_form_of_the_channel_of_its_workflows_reply(
+    talking, publish, channel
+):
+    await answering(talking, getattr(talking, publish), "Ideas, please.", "m-1", ASK_IDEAS)
+    fact = proposal_ready([option(1, the_picks())])
+    await talking.tell(fact, "fact-1", correlation="m-1")
+    await talking.settled()
+
+    told = talking.messages(ANNA)[-1]
+    written = records.fact_received(fact, "fact-1", FORMS[channel])
+    assert (told["channel"], told["content"]) == (channel, written["content"])
+    assert ("Hotel Alfama" in told["content"]) == (channel == "chat")
+
+
+@pytest.mark.parametrize("publish", ["say", "text"])
+async def test_a_choice_is_restated_in_full_on_every_channel(talking, trips, publish):
+    """The customer commits to every pick and every date, so no form shortens them."""
+    a_trip(trips)
+    await answering(talking, getattr(talking, publish), "Option 1, please.", "m-1", PROPOSE)
+
+    (restated,) = [m for m in talking.messages(ANNA) if m.get("record_type") == "choice_awaiting"]
+    for shown in ("The lowest total", "Hotel Alfama", "Casa Baixa", "Prices held until"):
+        assert shown in restated["content"]
+    assert restated["parts"][-1]["ask"] == "confirm_choice"
+
+
+def system_text() -> str:
+    """The instructions of the last request made of the model."""
+    system, *_ = scripted.requests()[-1]["messages"]
+    assert system["role"] == "system"
+    return system["content"]
+
+
+async def test_the_model_is_told_the_channel_of_the_newest_message_and_its_form(talking):
+    """The first message activates the turn on the chat; the newest, a text, sets the channel and
+    its limit of characters. The next turn, on the chat, is told of no limit."""
+    scripted.script(scripted.says("Noted.", times=None))
+    await talking.say(ANNA, "First.", "m-1")
+    await talking.text(ANNA, "Second.", "m-2")
+    await talking.settled()
+
+    day, seeded = turns.day_of(talking.messages(ANNA)[1]), SEEDED[0]
+    by_sms = agent.instructions_for(day, seeded, "sms", FORMS["sms"])
+    assert system_text() == by_sms.rstrip("\n")
+    assert str(FORMS["sms"].reply_characters) in by_sms
+
+    await talking.say(ANNA, "Third.", "m-3")
+    await talking.settled()
+    on_chat = agent.instructions_for(day, seeded, "chat", FORMS["chat"])
+    assert system_text() == on_chat.rstrip("\n")
+    assert str(FORMS["sms"].reply_characters) not in on_chat
+
+
+async def test_a_turn_reads_each_move_between_the_channels_at_its_place(talking):
+    """Two messages waiting on two channels, and a fact of the chat's workflow stored after them:
+    the rule of the turn's opening fits the request whatever stands after the last message."""
+    await answering(talking, talking.say, "Ideas, please.", "chat-1", ASK_IDEAS)
+    scripted.script(
+        scripted.answers(ASK_IDEAS, **scripted.opening("Second.")), scripted.says("Noted.")
+    )
+    newest = iso(talking.clock.now())
+    for text, channel in (("First.", "chat"), ("Second.", "sms")):
+        await talking.store_message(
+            ANNA, created_at=newest, channel=channel, direction="inbound", content=text,
+            correlation_id=text, kind="customer",
+        )  # fmt: skip
+    await talking.tell(support_ticket_resolved(), "fact-1", correlation="chat-1")
+    await talking.settled()
+    received = MessageReceived(customer_id=ANNA, seq=4, channel="chat")
+    await talking.tell(received, "received-1", correlation="First.")
+    await talking.settled()
+
+    assert talking.broker.failed == [] and scripted.unanswered() == []
+    opening = scripted.requests()[0]["messages"]
+    last = max(n for n, m in enumerate(opening) if m["role"] == "user")
+    told = [json.loads(m["content"]) for m in opening
+            if m["role"] == "tool" and "moved_to" in m["content"]]  # fmt: skip
+    assert told == [
+        {"moved_from": "chat", "moved_to": "sms"},
+        {"moved_from": "sms", "moved_to": "chat"},
+    ]
+    after = [c["function"]["name"] for m in opening[last:] for c in m.get("tool_calls") or []]
+    assert after == [history.CHANNEL, "support_desk_update"]
+    assert talking.messages(ANNA)[-1]["channel"] == "sms"
 
 
 # --- a choice across the channels
@@ -287,12 +392,31 @@ async def test_a_choice_ended_by_a_fact_told_on_the_other_channel_is_told_ended_
 
 
 def test_the_tables_keyed_by_channel_hold_the_same_channels():
-    """The channel of each event of a customer's message, and the event announcing an entry on
-    each channel: a channel in one and missing from the other would take a message it cannot
-    answer. Email is in the contracts, and in no table yet."""
-    assert set(turns.STORED_ON.values()) == set(turns.ANNOUNCED) == {"chat", "sms"}
+    """The channel of each event of a customer's message, the event announcing an entry on each
+    channel, and the form of each: a channel in one and missing from another would take a message
+    it cannot answer. Email is in the contracts, and in no table yet."""
+    assert set(turns.STORED_ON.values()) == set(turns.ANNOUNCED) == set(FORMS) == {"chat", "sms"}
     assert len(set(turns.STORED_ON.values())) == len(turns.STORED_ON)
     assert set(turns.ANNOUNCED) < set(typing.get_args(Channel))
+
+
+def test_a_channels_name_stands_in_a_table_keyed_by_channel_and_in_no_condition():
+    """Over the package's source: each string naming a channel is a key or a value of `STORED_ON`
+    or `ANNOUNCED`, so what a channel changes is read from its row."""
+    channels, named = set(typing.get_args(Channel)), {}
+    for source in pathlib.Path(turns.__file__).parent.glob("*.py"):
+        tree = ast.parse(source.read_text())
+        held = {
+            id(each)
+            for table in ast.walk(tree)
+            if isinstance(table, ast.AnnAssign)
+            and ast.unparse(table.target) in ("STORED_ON", "ANNOUNCED")
+            for each in ast.walk(table)
+        }
+        for each in ast.walk(tree):
+            if isinstance(each, ast.Constant) and each.value in channels:
+                named.setdefault(id(each) in held, []).append((source.name, each.lineno))
+    assert named.get(True) and False not in named, named
 
 
 async def test_a_turn_on_a_channel_of_no_table_fails_before_the_model_is_asked(talking):

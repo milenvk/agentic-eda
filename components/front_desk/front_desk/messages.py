@@ -12,20 +12,21 @@ entry the fields of its kind alone, a constraint of the schema and no guard over
 `agent` entry holds the fields of each request sent by its turn (`sent`); a record holds its
 type, the event it tells, its reference, and its text in parts, each free text a part of its
 own naming its source (`quoted_from`): the desk of the fact holding it, or the request, for a
-party's name in the record of what was sent (`request_sent`). A record speaking of a trip holds
-the trip's id (`trip_id`), and of a proposal the proposal's number (`proposal`), beside the
-reference written from them: a reader takes the trip and the proposal from the two fields,
-never from the reference's text. A turn's closing entry, its
-`agent` entry or its record of the turn failed, names the `seq` of each message of the
-customer answered by the turn (`answers`): a reader takes the messages answered from it, and
-never from a correlation id, which is the activating message's for every entry of the turn.
-Every entry written by a turn (its records, its `run`, its `agent` entry, and its record of the turn
-failed) names the turn (`turn`), the `seq` of its activating message; the customer's words and a
-record of a fact name none. A `run` holds the turn's steps: each response of the model's holding
-calls, with its text beside them and each call by its name, its arguments as the raw text given by
-the model, its tool's class (`kept` or `read`, from the agent's two lists), its answer (none for a
-read, whose answer is not kept), the records written from it, and the later call of the turn
-replacing its request. `content` stays the whole text, empty for a `run`.
+party's name in the record of what was sent (`request_sent`). A part asking the customer for an
+answer says so in a field (`ask`), by which each channel finds the ask, to show it in its own form.
+A record speaking of a trip holds the trip's id (`trip_id`), and of a proposal the proposal's number
+(`proposal`), beside the reference written from them: a reader takes the trip and the proposal from
+the two fields, never from the reference's text. A turn's closing entry, its `agent` entry or its
+record of the turn failed, names the `seq` of each message of the customer answered by the turn
+(`answers`): a reader takes the messages answered from it, and never from a correlation id, which is
+the activating message's for every entry of the turn. Every entry written by a turn (its records,
+its `run`, its `agent` entry, and its record of the turn failed) names the turn (`turn`), the `seq`
+of its activating message; the customer's words and a record of a fact name none. A `run` holds the
+turn's steps: each response of the model's holding calls, with its text beside them and each call by
+its name, its arguments as the raw text given by the model, its tool's class (`kept` or `read`, from
+the agent's two lists), its answer (none for a read, whose answer is not kept), the records written
+from it, and the later call of the turn replacing its request. `content` stays the whole text, empty
+for a `run`.
 
 Every row holds its `kind`: a volume written by a build before the field is started anew, and
 no reader takes a row with none (design 06, The `Message` State).
@@ -43,7 +44,7 @@ from pydantic import (
     model_validator,
 )
 
-from travel_agency.events.customer import Channel, Desk, RequestSent, Source, WishShown
+from travel_agency.events.customer import Ask, Channel, Desk, RequestSent, Source, WishShown
 from travel_agency.reference import proposal_reference, trip_reference
 
 from .causes import SentBack
@@ -110,6 +111,11 @@ class Part(BaseModel):
         default=None,
         description="What the part says of a wish: not met. None for a part of no such wish.",
     )
+    ask: Ask | None = Field(
+        default=None,
+        description="What the part, code's own, asks of the customer: a yes to the choice "
+        "restated. None for a part asking nothing.",
+    )
 
     @model_validator(mode="after")
     def _a_quoted_part_holds_one_line(self):
@@ -117,6 +123,12 @@ class Part(BaseModel):
             raise ValueError("a quoted part holds one line")
         if self.wish is not None and self.quoted_from in (None, "request"):
             raise ValueError("a wish not met is quoted from a desk")
+        return self
+
+    @model_validator(mode="after")
+    def _an_ask_is_codes_own(self):
+        if self.ask is not None and self.quoted_from is not None:
+            raise ValueError("an ask is code's own part, and quoted from nothing")
         return self
 
 

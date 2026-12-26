@@ -21,12 +21,12 @@ socket a message's frame also names its `client_msg_id`, so the page finds the e
 already; no stored row holds the id, and the socket keeps it until the frame is
 sent (`serve`). A row of a hidden kind, a
 turn's calls, is sent on no route, and a row of no kind or of a kind in neither table raises
-(`SHOWN`, `HIDDEN`), as does a row naming a desk, a request or a source outside the customer
-context's contracts. The channel reads the Front Desk's tables `customers` and `messages`
-through `StateView`, as plain values, and only the fields named for it: of a customer,
-`customer_id` and `web_account_id`; of a message, `customer_id`, `channel`, `seq`, `kind`,
-`content`, `correlation_id`, a record's `parts`, and of each `sent` item its `desk`, `request`
-and `reference`. It imports no class of the Front Desk, calls no model, and reads no trip.
+(`SHOWN`, `HIDDEN`), as does a row naming a desk, a request, a source, a mark or an ask outside the
+customer context's contracts. The channel reads the Front Desk's tables `customers` and `messages`
+through `StateView`, as plain values, and only the fields named for it: of a customer, `customer_id`
+and `web_account_id`; of a message, `customer_id`, `channel`, `seq`, `kind`, `content`,
+`correlation_id`, a record's `parts`, and of each `sent` item its `desk`, `request` and `reference`.
+It imports no class of the Front Desk, calls no model, and reads no trip.
 """
 
 import asyncio
@@ -144,9 +144,9 @@ class Messages(BaseModel):
 def entry(row: dict) -> Entry | None:
     """The entry of a stored row, from its fields; None for a row of a hidden kind. A row of no
     kind, or of a kind in neither table, raises: an earlier volume is started anew, and a kind
-    added later is never hidden in silence. A desk, a request or a source outside the contracts
-    raises too, as the row is read (`travel_agency.conversation`), so the page's tables hold a row
-    for each value of a frame."""
+    added later is never hidden in silence. A desk, a request, a source, a mark or an ask outside
+    the contracts raises too, as the row is read (`travel_agency.conversation`), so the page's
+    tables hold a row for each value of a frame."""
     kind = row.get("kind")
     if kind in HIDDEN:
         return None

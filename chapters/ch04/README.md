@@ -13,7 +13,9 @@ the trip read in TripsView, so the Booking agent of chapter 3 reads no conversat
 unchanged. A selection is restated by code and confirmed by the customer's next message, on a
 pending selection set, sent and ended by code alone, each change told in a record. Booking's
 facts come back to the customer under their own types, each told by code's own text on the
-channel of the reply that sent the request.
+channel of the reply that sent the request. A channel changes form, never substance: each one
+declares its form as data, the Front Desk writes its replies and the record of a proposal to that
+form, and the channel shows the fields of an entry by means of its own.
 
 Components in play: Kafka, PostgreSQL, the chat channel
 ([components/chat_channel](../../components/chat_channel)) on `http://localhost:8000`, the SMS
@@ -32,15 +34,20 @@ Where to read the code, in the chapter's order:
   from the stored row's fields with no event in it;
   [page.py](../../components/chat_channel/chat_channel/page.py), the chat page, placing each
   entry by its kind, a record's quoted parts apart (a party's name in the record of what was
-  sent among them), and a marker for each request sent, from a table of its own; and
+  sent among them), its ask for a yes in a paragraph of its own, and a marker for each request
+  sent, from a table of its own; and
   [live_relay.py](../../components/chat_channel/chat_channel/live_relay.py), the port carrying
   a message's `seq` to each replica holding a socket of the customer.
 - [sms_channel/app.py](../../components/sms_channel/sms_channel/app.py): the webhook for a text
   of a customer's phone, with its answer to an unknown number, and the sending of an entry;
   [rendering.py](../../components/sms_channel/sms_channel/rendering.py), an entry's text
-  written from the stored row's fields by the channel's own tables; and
+  written from the stored row's fields by the channel's own tables, the words of an ask among
+  them; and
   [segments.py](../../components/sms_channel/sms_channel/segments.py), a text split into
   segments of up to 160 characters.
+- [events/customer.py](../../lib/travel_agency/travel_agency/events/customer.py): the customer
+  context's contracts, with the form of each channel (`Form` and `FORMS`): the most characters of
+  the model's words, and whether the record of a fact is written in full or in brief.
 - [front_desk/app.py](../../components/front_desk/front_desk/app.py): the one activator, its
   declarations, and the two stores of one journal, the customers and their messages.
 - [front_desk/turns.py](../../components/front_desk/front_desk/turns.py): the handler, a
@@ -66,16 +73,20 @@ Where to read the code, in the chapter's order:
   the turn's one variable of it, and its three transitions, set, sent and ended.
 - [front_desk/history.py](../../components/front_desk/front_desk/history.py): the
   conversation log read back, with no framework: a turn's window, counted in the customer's
-  messages, and its view, the model's own calls of earlier turns replayed as they were made;
+  messages, and its view, the model's own calls of earlier turns replayed as they were made, and
+  each move of the conversation to another channel marked;
   with [adapter.py](../../components/front_desk/front_desk/adapter.py), the one glue to
   PydanticAI, each way.
 - [front_desk/records.py](../../components/front_desk/front_desk/records.py): the records
   written by code (a fact told, a choice awaiting, sent or ended, a turn at its limit) and the
   fields of each request sent; with
   [notifications.py](../../components/front_desk/front_desk/notifications.py), code's text for
-  each fact told to the customer, each free text of the fact a part of its own.
+  each fact told to the customer, each free text of the fact a part of its own, the options of a
+  proposal in full or in brief by the form of the channel.
 - [prompts/front_desk.v1.md](../../components/front_desk/front_desk/prompts/front_desk.v1.md):
-  the Front Desk's prompt.
+  the Front Desk's prompt, ending in the four values of a turn: the day, the customer's name, the
+  channel of the reply, and, where the channel's form limits a reply, the sentence of
+  [prompts/front_desk_form.v1.md](../../components/front_desk/front_desk/prompts/front_desk_form.v1.md).
 - [trips_view/app.py](../../components/trips_view/trips_view/app.py): the trips, read-only,
   over REST and MCP, through the library's
   [state_view.py](../../lib/agentic_eda/agentic_eda/state_view.py).
@@ -276,9 +287,12 @@ Observe in the watch terminal. What every run shows:
 5. Anna names an option of the proposal. The model calls `propose_selection`, and code stores a
    record of the choice awaiting, restating the option, with the sentence `Answer yes in your
    next message to pass this choice on to the booking desk`, before the model's words, and
-   holds the option as the pending selection: nothing is sent to booking yet. Any later entry
-   of the agency before Anna's yes, a question answered or a fact told, ends the choice in a
-   record (`No longer awaiting your yes: ...`), and Anna names the option again.
+   holds the option as the pending selection: nothing is sent to booking yet. That sentence and the
+   next one (`This choice is not passed on before then.`) are one part of the record, with a field
+   of its own, `ask`, and `demo-1` prints the part under the label `The agency asks for a yes to
+   this choice:`, chosen from that field. Any later entry of the agency before Anna's yes, a
+   question answered or a fact told, ends the choice in a record (`No longer awaiting your yes:
+   ...`), and Anna names the option again.
 6. Anna answers yes in a message of its own. The model calls `confirm_selection`, and the
    tool's code finds the pending selection's record stored before Anna's message and stages
    `booking.OptionSelectionRequested`, told in a record (`Passed on to the booking desk: your
@@ -460,6 +474,17 @@ record comes from a sender of its own, `Travel Agency records`, with another des
 quotation marks and a wish not met after `Not met:`. A request sent by the turn is one line
 under the front desk's words, after `--`: `Sent: a change of trip K7M2QX (booking desk)`.
 
+A phone's reader takes less at once, so the form declared for SMS is shorter than the chat's, in
+two values of [events/customer.py](../../lib/travel_agency/travel_agency/events/customer.py). The
+model is told to keep its own words within 320 characters. And a proposal is told in brief: each
+option with its total, its label, the wishes given up by the option as a whole and any soft limit
+passed, but not its rationale, its picks (with the wishes not met by each), or how long its prices
+hold. Ask about an option by text, and the Front Desk answers from the trip read in TripsView.
+Nothing else is shortened: a new trip's wishes as read, the record of what was sent and the
+restatement of a choice stand in full, since the customer corrects or confirms them. The restatement
+ends in the SMS channel's own words of the ask, written from its field: `Reply YES in your next
+message to pass this choice on to the booking desk. It is not passed on before then.`
+
 A text of a phone held by no customer gets the webhook's fixed answer and leaves no event and no
 stored message. The channel logs one line, with the last two digits of the number alone: `a text
 of a number of no customer, ending in 99, is refused`. To see it, send one from the second
@@ -499,11 +524,12 @@ as in chapter 3: a trip's scoping and proposing turns together about 0.8 cents, 
 about a quarter of a cent an item. On 2026-12-19, five runs of each conversational act on that
 model: Act 1 reached its end in 5 of 5 runs, in 49 seconds and 4 messages at the median, about
 4.43 cents a run; Act 2 in 5 of 5 runs, in 65 seconds and 2 messages at the median, about 3.12
-cents a run, the customer's own model calls among them.
-The cents of a run are an estimate from the measured cost of each turn. The Front Desk's model
-hands the provider's token count of each request to PydanticAI, which sums them over the turn,
-and the evaluation reads that sum; the running stack stores and logs no token count. Chapter 11
-weighs cost and time against each other.
+cents a run, the customer's own model calls among them. Both measurements were taken before the
+prompt named the channel of a reply and its form, and none has been taken since. The cents of a run
+are an estimate from the measured cost of each turn. The Front Desk's model hands the provider's
+token count of each request to PydanticAI, which sums them over the turn, and the evaluation reads
+that sum; the running stack stores and logs no token count. Chapter 11 weighs cost and time against
+each other.
 
 ## What the design does not do
 
@@ -535,6 +561,10 @@ weighs cost and time against each other.
   proposal may come in the chat. Where the earlier request had no reply of the Front Desk, as for
   a trip opened by a script, that proposal is told on no channel, and the customer hears of it by
   asking.
+- **The length of a reply by SMS is the model's to keep.** The 320 characters are an instruction in
+  the prompt, for the model's own words alone. A longer reply is sent whole, in more segments, since
+  a cut could remove a question or a refusal, and no code checks that a short reply asks for
+  everything still unknown.
 - **Two texts may arrive in the other order.** The SMS channel sends in the order of the events,
   and two entries stored at almost the same moment, a reply and a fact, may be announced the other
   way around. The chat page and the mock handset order the entries by `seq`.

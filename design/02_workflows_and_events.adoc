@@ -191,17 +191,17 @@ customer, writing booking's requests and printing what booking publishes; `ChatC
    of requirements, the customer's own or a suggestion taken, plans again the items whose
    brief changed, and no other.
 6. **The customer sees the options** [4]. `FrontDesk` stores a record of the fact as a state
-   and delivers the options with their offers' validity, what each gives up, and the proposal
-   reference on the originating channel, that of its own reply in the workflow
-   (`ChatFrontDeskSent`, `EmailFrontDeskSent`, or `SmsFrontDeskSent`, plus
-   an `EmailFrontDeskSent` durable copy when `EMAIL_OUTREACH_ENABLED=1` in ch 5+); `WebPortal`
-   shows the trip and its proposals from `TripsView` (ch 5). The Booking
-   agent never reads a `customer.*` type; from ch 8, when it publishes `ProposalReady`, it
-   schedules `booking.CustomerFollowUpDue` (and `booking.PlanningTimedOut` when it publishes a
-   `PlanRequested`), and nudges
-   via `booking.FollowUpRequested` (`SmsFrontDeskSent`) if no request comes. In ch 1 and 2 the demo
-   script receives `PlanProposed` and prints the alternatives; in ch 3 it receives
-   `ProposalReady`.
+   and delivers the proposal reference and each option with its total, its label, the wishes given
+   up and the soft limits passed; where the channel's form asks for records in full, each option's
+   rationale, its picks and the validity of its prices are told too (`06_customer_relations.adoc`,
+   Channel Forms). The record goes out on the originating channel, that of the Front Desk's own
+   reply in the workflow (`ChatFrontDeskSent`, `EmailFrontDeskSent`, or `SmsFrontDeskSent`, plus an
+   `EmailFrontDeskSent` durable copy when `EMAIL_OUTREACH_ENABLED=1` in ch 5+); `WebPortal` shows
+   the trip and its proposals from `TripsView` (ch 5). The Booking agent never reads a `customer.*`
+   type; from ch 8, when it publishes `ProposalReady`, it schedules `booking.CustomerFollowUpDue`
+   (and `booking.PlanningTimedOut` when it publishes a `PlanRequested`), and nudges via
+   `booking.FollowUpRequested` (`SmsFrontDeskSent`) if no request comes. In ch 1 and 2 the demo
+   script receives `PlanProposed` and prints the alternatives; in ch 3 it receives `ProposalReady`.
 7. **The customer chooses** [3]. Every action is a typed request in booking's published
    language, and the Booking agent reads the customer's own words only as the `preferences`
    of a request or a change, and a rejection's reason. In chat, email, or
@@ -1047,7 +1047,7 @@ Conventions:
 | EmailCustomerSent | `EmailChannel`, a registered customer's own words with the quoted reply chain removed in code, stamped with `customer_id` and published directly onto `customer` | Front Desk, Observer, audit | ch 5
 | EmailFrontDeskSent | Front Desk, carrying `customer_id`, `seq`, `to_address`, `subject`, `body_text`, optional `in_reply_to`, `kind`, and `sent` | `EmailChannel` (SMTP to Mailpit), Observer, audit | ch 5
 | SmsCustomerSent | `SmsChannel`, a text of a registered E.164 phone published directly onto `customer`, carrying `customer_id`, the gateway's `message_id`, `from_phone`, and `text` | Front Desk (stores the message and publishes `MessageReceived`), Observer, audit | ch 4
-| SmsFrontDeskSent | Front Desk, one for each customer-facing entry stored by SMS, carrying `customer_id`, `seq`, `to_phone`, `text`, and `kind` (`agent` or `record`) | `SmsChannel` (reads the stored entry by `seq`, and splits its text into segments of up to 160 characters on word boundaries), Observer, audit | ch 4
+| SmsFrontDeskSent | Front Desk, one for each customer-facing entry stored by SMS, carrying `customer_id`, `seq`, `to_phone`, `text`, and `kind` (`agent` or `record`) | `SmsChannel` (reads the stored entry by `seq`, writes its text for the phone from the entry's fields, and splits that text into segments of up to 160 characters on word boundaries), Observer, audit | ch 4
 | PreferencesUpdated | Front Desk (`save_preference`), carrying authoritative `preferences` list | Observer, audit | ch 7
 
 4+e| planning: trip planning, one plan per item

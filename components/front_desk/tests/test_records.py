@@ -73,6 +73,7 @@ from travel_agency.events.booking import (
     TripRequestRejected,
     Wish,
 )
+from travel_agency.events.customer import FORMS
 from travel_agency.events.destination import InspirationRequested, SuggestionPackReady
 from travel_agency.events.planning import (
     Alternative,
@@ -451,7 +452,7 @@ def record_holding_sentinel(where, model, cls, name, path):
     of its free texts, and the sentinel."""
     changed, value = with_sentinel(model, path, cls, name)
     if where == "fact":
-        record = records.fact_received(changed, "event-1")
+        record = records.fact_received(changed, "event-1", FORMS["chat"])
         return record, record["parts"], records.DESKS[type(model)], value
     if where == "request":
         record = request_record(changed)
@@ -520,7 +521,7 @@ def a_rich_option() -> TripItinerary:
 
 
 WRITE = {
-    "fact": lambda each: records.fact_received(each, "event-1"),
+    "fact": lambda each: records.fact_received(each, "event-1", FORMS["chat"]),
     "option": awaiting,
     "request": request_record,
 }
@@ -614,7 +615,7 @@ def test_a_record_of_a_fact_names_its_trip_or_proposal_by_its_fields_and_its_des
     """The trip's id and the proposal's number, from the fact's own fields, and the reference
     written from them; none for a fact of no trip."""
     fact, named = REFERENCES[told]
-    record = records.fact_received(fact, "event-1")
+    record = records.fact_received(fact, "event-1", FORMS["chat"])
     assert subject(record) == named
     assert record["desk"] == notifications.DESKS[told]
     Message(customer_id=ANNA, seq=2, created_at=datetime(2027, 2, 1, tzinfo=UTC), channel="chat",
@@ -672,7 +673,7 @@ def test_each_record_of_a_refusal_names_its_trip_and_the_request_refused(request
     refused = trip_action_refused("the offers of option 2 have expired")
     refused = refused.model_copy(update={"request_type": request_type})
 
-    record = records.fact_received(refused, "event-1")
+    record = records.fact_received(refused, "event-1", FORMS["chat"])
 
     assert [(p.text, p.quoted_from) for p in record["parts"]] == [
         (f"{opening}\nFrom the booking desk:", None),
@@ -685,7 +686,9 @@ def test_each_record_of_a_refusal_names_its_trip_and_the_request_refused(request
 # the request or the state change itself, and ids, numbers and flags; no parameter of words.
 WRITERS = {
     "written": {"record_type": str, "parts": list[Part], "return": dict},
-    "fact_received": {"fact": EventContract, "event_id": str, "return": dict},
+    "fact_received": {
+        "fact": EventContract, "event_id": str, "form": customer.Form, "return": dict
+    },
     "choice_awaiting": {"restated": selection.Restated, "return": dict},
     "choice_sent": {
         "chosen": PendingSelection, "event_id": str, "awaiting_seq": int, "return": dict
@@ -916,6 +919,6 @@ async def test_words_claiming_a_request_with_no_call_are_one_agent_row_with_no_s
 
 
 def test_the_event_type_of_a_record_is_its_class_s_own():
-    record = records.fact_received(proposal_ready(), "event-1")
+    record = records.fact_received(proposal_ready(), "event-1", FORMS["chat"])
     assert record["event_type"] == binding_of(proposal_ready()).type
     assert data_of(proposal_ready())["proposal_reference"] == FIRST

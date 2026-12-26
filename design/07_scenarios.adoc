@@ -241,9 +241,11 @@ one replica of each component; the mail, the portal, and the replicas are Chapte
   the channel for the change's marker, written from the entry's `sent` item (`06`,
   `FrontDesk`; `SmsChannel`). The change's outcome follows its reply: trip 2 awaited no plan
   when the change came, so every plan awaited now is asked for by the change. `SGS8YK-2`, if it
-  is published, is told by SMS, with a copy by mail from Chapter 5, as in step 2, and the
-  chat shows nothing of it. The proposal of a change sent before the first proposal may be told
-  in the chat instead (`06`, Outbound Channel Routing Matrix).
+  is published, is told by SMS, in brief: each option by its number, its total, its label, the
+  wishes given up and the soft limits passed, with no rationale, no picks and no validity of its
+  prices (`06`, Channel Forms). A copy goes by mail from Chapter 5, as in step 2, and the chat shows
+  nothing of the proposal. The proposal of a change sent before the first proposal may be told in
+  the chat instead (`06`, Outbound Channel Routing Matrix).
 . *Anna selects from the first proposal by email.* While the items are planned again, and
   within the 30 minutes of the first proposal's offers (the simulators' offers last 30
   minutes, so a selection the next morning would be refused for expired offers), she
@@ -283,16 +285,16 @@ Booking agent answers with `booking.ItineraryApproved`, told on no channel, and 
 it by reading the trip from `TripsView` (`06`, `WebPortal`; Outbound Channel Routing Matrix).
 
 *What a test checks:* each entry by SMS longer than 160 characters in numbered segments, the
-model's words from the front desk's sender with the change's marker appended from its `sent`
-item; no event for the refused and dropped mail; one `booking.OptionSelectionRequested`, sent
-only after Anna's confirming mail and naming the proposal of the subject's reference; one
-`booking.ItineraryApproved` naming `SGS8YK-1`, with revision 1 in force; and no event lost or
-duplicated, whether or not the two activations met. `SGS8YK-2` is published only when the
-proposing turn commits before the approval. The refusal and the rerun themselves are the
-library's mechanism, tested in the library and not through a
-trip (`04`, Integration Testing Strategy, The Library Gate). Covers design 06's Scenario
-3 up to the approval (its selection is by email, as here), and the mail and SMS refusals of
-its Scenario 10.
+model's words from the front desk's sender with the change's marker appended from its `sent` item;
+the first proposal told in the chat with the picks of its options, and the second by SMS with its
+options and no pick; no event for the refused and dropped mail; one
+`booking.OptionSelectionRequested`, sent only after Anna's confirming mail and naming the proposal
+of the subject's reference; one `booking.ItineraryApproved` naming `SGS8YK-1`, with revision 1 in
+force; and no event lost or duplicated, whether or not the two activations met. `SGS8YK-2` is
+published only when the proposing turn commits before the approval. The refusal and the rerun
+themselves are the library's mechanism, tested in the library and not through a trip (`04`,
+Integration Testing Strategy, The Library Gate). Covers design 06's Scenario 3 up to the approval
+(its selection is by email, as here), and the mail and SMS refusals of its Scenario 10.
 
 == Walk 3: Negotiation and Reservation, the Two Paris Runs
 

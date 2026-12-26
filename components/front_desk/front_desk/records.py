@@ -46,7 +46,7 @@ from travel_agency.events.booking import (
     TripRequestRejected,
     Wish,
 )
-from travel_agency.events.customer import SENT_TO, Desk, RequestSent
+from travel_agency.events.customer import SENT_TO, Desk, Form, RequestSent
 from travel_agency.events.destination import (
     DestinationTheme,
     InspirationRequested,
@@ -193,12 +193,14 @@ def subject_of(fact: EventContract) -> dict:
     raise TypeError(f"no reference is named for a {type(fact).__name__}")
 
 
-def fact_received(fact: EventContract, event_id: str) -> dict:
+def fact_received(fact: EventContract, event_id: str, form: Form) -> dict:
     """The record of a fact of another desk told on the channel of the Front Desk's reply in the
-    fact's workflow, naming the event consumed: its type, from the fact's class, and its id."""
+    fact's workflow, in that channel's form, naming the event consumed: its type, from the fact's
+    class, and its id. The other records take no form: what the customer confirms or corrects is
+    written in full on every channel."""
     return written(
         "fact_received",
-        notifications.told(fact),
+        notifications.told(fact, form),
         event_type=binding_of(fact).type,
         event_id=event_id,
         desk=DESKS[type(fact)],
@@ -209,7 +211,9 @@ def fact_received(fact: EventContract, event_id: str) -> dict:
 def choice_awaiting(restated: "selection.Restated") -> dict:
     """The record of a choice awaiting the customer's confirmation: the option restated from the
     proposal's own fields as `TripsView` returns them. An option with its prices held until the
-    restatement's time or earlier is told as expired."""
+    restatement's time or earlier is told as expired. The option stands in full on every channel,
+    since the customer commits to every pick and date of it, and the ask is the record's last
+    part."""
     named = proposal_reference(restated.trip_id, restated.proposal)
     writing = Told("booking_desk")
     writing.line(f"Please confirm your choice: option {restated.rank} of proposal {named}.", "")
@@ -222,7 +226,7 @@ def choice_awaiting(restated: "selection.Restated") -> dict:
             "passed: the booking desk refuses this option as it stands, and its answer tells "
             "you what follows.",
         )
-    writing.line("", CONFIRMING)
+    writing.line("").ask(CONFIRMING, "confirm_choice")
     of = subject(restated.trip_id, restated.proposal)
     return written("choice_awaiting", writing.parts, rank=restated.rank, **of)
 

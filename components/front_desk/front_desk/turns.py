@@ -24,8 +24,8 @@
   plainly, and is delivered again.
 - A fact of another context is told on the channel of the Front Desk's own reply in the fact's
   workflow, the `agent` entry of the turn sending the request, found by the routing lookup, as one
-  record of the fact received and its `*FrontDeskSent` event. A fact of a workflow with no such
-  entry (a trip opened by a script) is told on no channel.
+  record of the fact received, written in the form of that channel, and its `*FrontDeskSent` event.
+  A fact of a workflow with no such entry (a trip opened by a script) is told on no channel.
 
 A channel with no event announcing an entry (email, until Chapter 5) raises, in a turn and in the
 telling of a fact (`channel_of`).
@@ -51,6 +51,7 @@ from agentic_eda.contracts import EventContract
 from agentic_eda import envelope
 from agentic_eda.state_view import StateView
 from travel_agency.events.customer import (
+    FORMS,
     Channel,
     ChatCustomerSent,
     ChatFrontDeskSent,
@@ -144,29 +145,28 @@ async def turn(activation: Activation, request: MessageReceived) -> None:
     its window (`history.window`): the messages above the mark, up to the newest stored when it
     runs, and the log before them. A message sent while the turn runs is stored when the turn ends,
     since the customer's events run one after another, and the next turn answers it. The turn runs
-    the model on the window's view (`history.view`) with the day of the newest message answered and
-    the customer's name, and stages its entries, each taking the next `seq`, all on the channel of
-    that message (a waiting message of another channel gets no entry on its own) and all with the
-    activating event's correlation id, as the activator gives it to every event of the turn, the
-    activating message's `seq` as their turn (`turn`), and the one time read after the turn's
-    last model request, read again on a rerun; its closing entry, its words or the record of the
-    turn failed, names the messages answered (`answers`), and it sets the answered mark to the
-    newest of them, in the same commit. The selection loaded may be sent only where every
-    message answered came after its record. The records of the pending selection come first
-    (`selection.close`): a choice passed on names the request's id, and a choice set in this
-    turn is recorded as the `Customer`'s pending selection with the `seq` of its record. Then
-    the turn's calls are stored as made in its `run` entry (none for a turn with no call), each
-    call naming the records written from it and the later call replacing its request, and the
-    model's words as the `agent` entry, with one `sent` item for
-    each request staged by a staging tool, in the order of the calls; then, in the same order, the
-    record of what was sent for each new trip and change staged, and for a suggestion taken
-    reopening an approved trip, from the staging tool's content (`shown.record`). At the limit of
-    model requests, and on a request refused by the route as a request
-    (`model.REFUSED_AS_A_REQUEST`), the record of the turn failed is the turn's one entry of its
-    own, and nothing staged or set by the turn stands: a selection loaded ends there, as at any
-    entry (`stage`). A model call raising any other error fails the activation, and the event is
-    delivered again: the message is stored already. An event naming a `seq` with no stored message,
-    or an entry of the Front Desk, is a poison pill.
+    the model on the window's view (`history.view`) with the day of the newest message answered,
+    the customer's name, and the channel of that message with its form, and stages its entries, each
+    taking the next `seq`, all on the channel of that message (a waiting message of another channel
+    gets no entry on its own) and all with the activating event's correlation id, as the activator
+    gives it to every event of the turn, the activating message's `seq` as their turn (`turn`), and
+    the one time read after the turn's last model request, read again on a rerun; its closing entry,
+    its words or the record of the turn failed, names the messages answered (`answers`), and it sets
+    the answered mark to the newest of them, in the same commit. The selection loaded may be sent
+    only where every message answered came after its record. The records of the pending selection
+    come first (`selection.close`): a choice passed on names the request's id, and a choice set in
+    this turn is recorded as the `Customer`'s pending selection with the `seq` of its record. Then
+    the turn's calls are stored as made in its `run` entry (none for a turn with no call), each call
+    naming the records written from it and the later call replacing its request, and the model's
+    words as the `agent` entry, with one `sent` item for each request staged by a staging tool, in
+    the order of the calls; then, in the same order, the record of what was sent for each new trip
+    and change staged, and for a suggestion taken reopening an approved trip, from the staging
+    tool's content (`shown.record`). At the limit of model requests, and on a request refused by the
+    route as a request (`model.REFUSED_AS_A_REQUEST`), the record of the turn failed is the turn's
+    one entry of its own, and nothing staged or set by the turn stands: a selection loaded ends
+    there, as at any entry (`stage`). A model call raising any other error fails the activation, and
+    the event is delivered again: the message is stored already. An event naming a `seq` with no
+    stored message, or an entry of the Front Desk, is a poison pill.
     """
     customer: Customer = activation.state
     if request.seq <= customer.answered_seq:
@@ -194,6 +194,8 @@ async def turn(activation: Activation, request: MessageReceived) -> None:
         told=history.told_in(window.rows),
         earliest=window.rows[0]["seq"],
         count=count,
+        channel=channel,
+        form=FORMS[channel],
         selection=selection.Pending(held),
     )
     ran = await agent.converse(turn_deps, viewed)
@@ -285,9 +287,10 @@ def store(activation: Activation, request: EventContract) -> None:
 
 
 async def tell(activation: Activation, fact: EventContract) -> None:
-    """The fact told on the channel of the Front Desk's reply in its workflow, in a record naming
-    the event consumed: the outcome of a request is told where the customer was told that the
-    request was sent. A workflow with no reply is told on no channel."""
+    """The fact told on the channel of the Front Desk's reply in its workflow, in that channel's
+    form (`FORMS`) and in a record naming the event consumed: the outcome of a request is told where
+    the customer was told that the request was sent. A workflow with no reply is told on no
+    channel."""
     customer: Customer = activation.state
     correlation_id = correlation_of(fact)
     replied = await history.routing(opened.messages, customer.customer_id, correlation_id)
@@ -296,7 +299,7 @@ async def tell(activation: Activation, fact: EventContract) -> None:
         activation.answer(eda.Nothing(reason=reason))
         return
     channel = channel_of(replied)
-    record = records.fact_received(fact, activation.event.id)
+    record = records.fact_received(fact, activation.event.id, FORMS[channel])
     stage(
         activation,
         turn=None,

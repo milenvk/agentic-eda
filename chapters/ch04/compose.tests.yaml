@@ -191,7 +191,8 @@ services:
         condition: service_healthy
 
   # The chapter's own tests: its compose files against the stack's rules, its days, and the
-  # demo's scripts, the customer's among them, which imports LiteLLM.
+  # demo's scripts, the customer's among them, which imports LiteLLM; and the scripted model's list
+  # of the log's own calls against the Front Desk's, whose package is mounted.
   tests-chapter:
     build:
       context: ../..
@@ -202,6 +203,7 @@ services:
     volumes:
       - .:/chapter
       - ../../compose:/compose:ro  # the shared fragments, read by the compose test
+      - ../../components/front_desk/front_desk:/front_desk_package/front_desk:ro  # the names of its view's calls
     command: ["pytest", "/chapter/tests", "-q"]
 
   trips-view:

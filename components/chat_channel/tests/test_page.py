@@ -55,6 +55,11 @@ def quoted(source: str, text: str) -> dict:
     return element("blockquote", form, "", *label, words, quotedFrom=source)
 
 
+def ask(text: str) -> dict:
+    """A part asking the customer for an answer: a paragraph of its own, set apart by the page."""
+    return element("p", "ask", text)
+
+
 def unmet(text: str) -> dict:
     """A wish not met, after the page's mark."""
     mark = element("span", "mark", "\N{CROSS MARK}")
@@ -103,6 +108,29 @@ async def test_each_kind_of_the_apps_frames_builds_its_own_element(opened, store
     ]
     assert {shown["class"] for shown in chat.entries()} == served.SHOWN
     assert chat.logged() == []
+
+
+@pytest.mark.parametrize("before", ["a line of code's", "a wish not met"])
+async def test_an_ask_is_a_paragraph_of_its_own_below_a_blank_line(before, opened, stored, relay):
+    """The record's parts end in the blank line, as the Front Desk writes them: at the end of
+    code's own part, or alone after a quoted one. A browser shows neither a line break ending a
+    paragraph nor a paragraph with no text, so the page's style sets the ask one line apart."""
+    if before == "a line of code's":
+        parts = [{"text": "Prices held until 3 February.\n", "quoted_from": None}]
+        shown = [own("Prices held until 3 February.\n")]
+    else:
+        wish = {"text": "a pool", "quoted_from": "booking_desk", "wish": "not_met"}
+        parts = [wish, {"text": "", "quoted_from": None}]
+        shown = [unmet("a pool"), own("")]
+    asked = {"text": "Answer yes.", "quoted_from": None, "ask": "confirm_choice"}
+    await stored.record(1, 1, [*parts, asked])
+    chat = Page()
+
+    (frame,) = await frames_of(relay, 1)
+    chat.receive(frame)
+
+    assert chat.entries() == [record(1, *shown, ask("Answer yes."))]
+    assert "li p.ask { padding-top: 1lh; }" in page.PAGE
 
 
 async def test_each_request_sent_is_marked_by_its_rows_words_joined_to_its_reference(
@@ -227,7 +255,7 @@ def body_of(marker: str) -> str:
 
 # The fields of an entry, of a quoted part, of a `sent` item and of a frame read by the script:
 # every one but `text`, which is only set as the text of an element.
-FIELDS = {"seq", "kind", "parts", "sent", "quoted_from", "wish"}
+FIELDS = {"seq", "kind", "parts", "sent", "quoted_from", "wish", "ask"}
 FIELDS |= {"desk", "request", "reference", "typing", "client_msg_id"}
 ENTRY = r"\b(?:entry|part|sent|frame)\b"
 # The one use of an entry's or a part's text: set as the text of an element, through `element`.

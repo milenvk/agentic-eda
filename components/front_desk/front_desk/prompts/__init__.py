@@ -2,8 +2,11 @@
 
 The files are in this package, beside this module, so they are installed with it and found
 the same way from the source tree and from the installed copy. Every word of instruction is in
-a file, and code passes values only: the Front Desk's prompt has two variables, the day of the
-turn's own message and the customer's full name, written in its last lines.
+a file, and code passes values only: the Front Desk's prompt has four variables, written in its
+last lines, the day of the turn's own message, the customer's full name, the channel of that
+message, and the text of the form of that channel. For a form with a limit, that text is a file of
+its own (`front_desk_form`), one sentence with one variable, the most characters of a reply; for a
+form with no limit, the value is empty.
 """
 
 import os

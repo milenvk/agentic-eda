@@ -69,6 +69,7 @@ from travel_agency.events.booking import (
     TripRequirements,
 )
 from travel_agency.events import planning
+from travel_agency.events.customer import FORMS
 from travel_agency.events.planning import FlightsWanted, OriginDestination, StayWanted
 from travel_agency.reference import trip_reference
 from trips_read import proposal, trip_read
@@ -2321,7 +2322,7 @@ def a_turn_of_its_own() -> agent.Turn:
     return agent.Turn(
         customer=SEEDED[0], trips=None, messages=None, anchor="event-1",
         day=date(2027, 2, 1), newest=history.Logged(1, datetime(2027, 2, 1, tzinfo=UTC)), told=[],
-        earliest=1, count=1,
+        earliest=1, count=1, channel="chat", form=FORMS["chat"],
     )  # fmt: skip
 
 

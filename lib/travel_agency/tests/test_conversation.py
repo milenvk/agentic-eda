@@ -14,17 +14,21 @@ def test_a_records_parts_are_read_by_their_fields_and_a_field_of_a_later_build_i
             {"text": "Option 1.", "quoted_from": None, "wish": None},
             {"text": "a quiet room", "quoted_from": "booking_desk", "wish": "not_met"},
             {"text": "Anna", "quoted_from": "request", "colour": "red"},
+            {"text": "Answer yes.", "quoted_from": None, "ask": "confirm_choice"},
         ]
     }
     assert parts_of(row) == [
         Part(text="Option 1."),
         Part(text="a quiet room", quoted_from="booking_desk", wish="not_met"),
         Part(text="Anna", quoted_from="request"),
+        Part(text="Answer yes.", ask="confirm_choice"),
     ]
 
 
-@pytest.mark.parametrize("field, value", [("quoted_from", "a_new_desk"), ("wish", "met")])
-def test_a_part_naming_a_source_or_a_mark_outside_the_contracts_raises(field, value):
+@pytest.mark.parametrize(
+    "field, value", [("quoted_from", "a_new_desk"), ("wish", "met"), ("ask", "pay")]
+)
+def test_a_part_naming_a_source_a_mark_or_an_ask_outside_the_contracts_raises(field, value):
     with pytest.raises(ValidationError, match=field):
         parts_of({"parts": [{"text": "Hello.", field: value}]})
 

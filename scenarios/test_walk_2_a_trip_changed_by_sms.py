@@ -4,8 +4,8 @@ chat and changed by SMS.
 Anna's trip is proposed in the chat. A text of a number of no customer is answered at the webhook
 and leaves no event and no row. Then Anna texts to leave a day later: her text is stored and
 answered in the same conversation, the turn reads the trip and replaces its flights and its stay,
-and the change's proposal is told where its request was answered, by SMS, while the chat holds what
-it held before.
+and the change's proposal is told where its request was answered, by SMS and in brief, while the
+chat holds what it held before.
 Walk 2's mail, and its selection by mail, are Chapter 5's. On a real model, the checks of the
 scripted answers are passed over (`scripted_only`).
 """
@@ -119,7 +119,8 @@ def check_each_channel_shows_its_own(
     chat: Chat, phone: Phone, in_the_chat: list, rows: list, changed, ref: str
 ) -> None:
     """The chat's entries as before the text; and on the phone, the text whole, the turn's words
-    with the change's marker on a line of the channel's, and the proposal in numbered segments."""
+    with the change's marker on a line of the channel's, the record of what was sent in numbered
+    segments, and the proposal in brief, as the form of SMS says."""
     assert chat.messages(last=200) == in_the_chat
     shown = {entry["seq"]: entry for entry in phone.messages(last=200)}
     faced = [m["seq"] for m in rows if m["kind"] == "customer" or facing(m)]
@@ -128,12 +129,26 @@ def check_each_channel_shows_its_own(
     words = shown[changed.reply["data"]["seq"]]
     assert words["sender"] == "Travel Agency front desk"
     assert words["segments"][-1].endswith(f"Sent: a change of trip {ref} (booking desk)")
-    record = shown[told(changed.fact(types.PROPOSAL_READY))["data"]["seq"]]
-    assert record["sender"] == "Travel Agency records"
-    count = len(record["segments"])
-    assert count > 1  # a proposal is longer than one segment
-    for number, segment in enumerate(record["segments"], start=1):
+    (sent,) = [m["seq"] for m in rows if m.get("record_type") == "request_sent"]
+    count = len(shown[sent]["segments"])
+    assert count > 1  # the record holds two items stated whole
+    for number, segment in enumerate(shown[sent]["segments"], start=1):
         assert segment.startswith(f"{number}/{count} ") and len(segment) <= 160
+    telling = told(changed.fact(types.PROPOSAL_READY))["data"]["seq"]
+    assert shown[telling]["sender"] == shown[sent]["sender"] == "Travel Agency records"
+    check_the_proposal_in_brief(ref, telling)
+
+
+def check_the_proposal_in_brief(ref: str, telling: int) -> None:
+    """The trip's two proposals, each as stored: the first told in the chat with the picks of its
+    option, and the second by SMS with its option and no pick."""
+    first, second = (
+        next(m for m, _ in messages_of(ANNA_ID) if m.get("reference") == f"{ref}-{n}")
+        for n in (1, 2)
+    )
+    assert (first["channel"], second["channel"], second["seq"]) == ("chat", "sms", telling)
+    assert "\nOption 1: " in first["content"] and "\nOption 1: " in second["content"]
+    assert "\n  - item 1: " in first["content"] and "\n  - item 1: " not in second["content"]
 
 
 @scripted_only

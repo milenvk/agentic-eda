@@ -433,13 +433,22 @@ def test_the_faq_tools_description_names_each_topic_in_one_short_phrase():
 
 
 def test_the_faqs_booking_topic_names_how_long_prices_are_held():
-    """The entry on booking tells until when a proposal's prices are held, so its phrase names
-    it: a question on price holds is of the topic booking, and not of none."""
+    """The entry on booking tells that a proposal's prices are held until a stated time, so its
+    phrase names it: a question on price holds is of the topic booking, and not of none. The time
+    is read with `get_trip`: a proposal told in brief does not show it."""
     description = agent.tools.tools["lookup_agency_faq"].tool_def.description
     (booking,) = [line for line in description.splitlines() if line.startswith("- booking:")]
 
     assert "and how long prices are held" in booking
-    assert "until when its prices are" in agent.FAQ["booking"]
+    assert "prices are held until a stated time" in agent.FAQ["booking"]
+
+
+def test_the_faq_sends_a_question_on_a_detail_left_out_in_brief_to_the_read_of_the_trip():
+    """A stay's cancellation terms and the validity of the prices stand in a proposal told in full
+    alone, so no entry says that a proposal shows them."""
+    for topic in ("booking", "cancellation"):
+        assert "`get_trip`" in agent.FAQ[topic]
+        assert "shows" not in agent.FAQ[topic]
 
 
 async def test_a_topic_outside_the_enum_is_sent_back_by_the_tools_schema(talking):
@@ -457,7 +466,8 @@ def test_the_faq_states_no_fee_of_the_agency():
 
 
 async def test_the_faq_on_cancellations_names_the_stays_terms_and_nothing_of_the_flights(talking):
-    """A proposal shows the cancellation terms of each stay, and not the flights' fare rules."""
+    """A read of the trip shows the cancellation terms of each stay; no text tells the fare rules of
+    the flights."""
     (answer,) = await a_turn(talking, call("lookup_agency_faq", topic="cancellation"))
 
     assert answer.startswith("Cancellation:")
@@ -820,7 +830,8 @@ def test_the_selection_tools_describe_the_state_and_not_the_agencys_last_message
     assert "next message" not in proposing
 
 
-def test_read_earlier_messages_describes_entries_with_their_kind():
+def test_read_earlier_messages_describes_entries_with_their_kind_and_their_channel():
     reading = described("read_earlier_messages")
 
-    assert "kind" in reading and "author" in reading and "20 stored entries" in reading
+    assert "kind" in reading and "author" in reading and "channel" in reading
+    assert "20 stored entries" in reading

@@ -13,8 +13,9 @@ from datetime import date, timedelta
 from pathlib import Path
 
 import pytest
-from demos import ANNA_ID, DAVID_ID, Records, findings
+from demos import ANNA_ID, CUSTOMER, DAVID_ID, YES, Records, act_1_rules, findings
 from gate_support.readme import missing
+from web_chat import ASKS, LABELS, shown
 
 from travel_agency import event_types as types
 from travel_agency.reference import proposal_reference, trip_reference
@@ -440,3 +441,23 @@ def test_the_script_types_every_command_of_the_readmes_demo():
     chapter = Path(__file__).parent.parent
     readme, script = (chapter / "README.md").read_text(), (chapter / "demos.sh").read_text()
     assert missing(readme, script, {}) == []
+
+
+def test_the_scripted_customer_says_yes_to_an_ask_and_never_to_the_words_of_one():
+    """The rule of the yes reads the terminal's labels: the ask's, written from the part's field,
+    and the front desk's, whose words follow the record. A record of the same text with no `ask`
+    fits no yes."""
+    (yes,) = [
+        rule
+        for rule in act_1_rules(FIRST)
+        if rule["model"] == CUSTOMER
+        and rule["answer"]["tool_calls"][0]["arguments"] == {"text": YES}
+    ]
+    assert yes["last_contains"] == [ASKS["confirm_choice"], LABELS["agent"]]
+
+    said = shown({"seq": 6, "kind": "agent", "text": "Shall I pass it on?", "sent": []})
+    part = {"text": "Answer yes in your next message to pass this choice on."}
+    for ask, fits in ({"ask": "confirm_choice"}, True), ({}, False):
+        record = shown({"seq": 5, "kind": "record", "text": "", "parts": [{**part, **ask}]})
+        last = f"{record}\n\n{said}"
+        assert all(text in last for text in yes["last_contains"]) is fits

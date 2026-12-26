@@ -28,7 +28,7 @@ from datetime import date, timedelta
 import another_customers_trip
 import customer
 import delivered_twice
-from web_chat import ANNA, CUSTOMER_IDS, DAVID, LABELS, TO_BOOKING, said, trips_of
+from web_chat import ANNA, ASKS, CUSTOMER_IDS, DAVID, LABELS, TO_BOOKING, said, trips_of
 
 from gate_support import days
 from gate_support.records import read_audit, read_messages
@@ -378,9 +378,6 @@ CUSTOMER = "customer"  # the scripted customer's model: LLM_MODEL is openai/cust
 TRIPS = 20  # the trip ids a choice is scripted for: the store generates the id of Act 1's trip
 CHOSEN = (1, 2)  # the proposal and the rank chosen by the scripted customer of Act 1
 YES = "Yes, that is the one."
-# Code's own sentence closing the record of a choice awaiting: no field of a frame tells that
-# record from another, so the scripted customer reads it, beside the label of the words.
-AWAITING_YES = "Answer yes in your next message"
 
 
 def act_1_message(first: date) -> str:
@@ -507,7 +504,8 @@ def customer_rules(opening: str, *answers: dict) -> list[dict]:
 def act_1_rules(first: date) -> list[dict]:
     """Anna asks for the trip, chooses option 2 of the proposal, and says yes to the choice
     restated. A choice names the proposal's reference, unknown before the trip is opened, so its
-    rules are written for each of the first trip ids."""
+    rules are written for each of the first trip ids. The yes answers an ask, known by the
+    terminal's label for the field of the record's part, once the front desk's words follow it."""
     request = act_1_message(first)
     proposal, rank = CHOSEN
     choices, selections = [], []
@@ -517,7 +515,7 @@ def act_1_rules(first: date) -> list[dict]:
         ready = f"Proposal {named} is ready"  # code's own text of the proposal's record
         choices.append(calls(CUSTOMER, "send", {"text": chosen}, last_contains=[ready], times=None))  # fmt: skip
         selections.append(on_message(chosen, "propose_selection", proposal_reference=named, rank=rank))  # fmt: skip
-    confirm = calls(CUSTOMER, "send", {"text": YES}, last_contains=[AWAITING_YES, LABELS["agent"]], times=None)  # fmt: skip
+    confirm = calls(CUSTOMER, "send", {"text": YES}, last_contains=[ASKS["confirm_choice"], LABELS["agent"]], times=None)  # fmt: skip
     return (
         customer_rules(request, confirm, *choices)
         + replies()

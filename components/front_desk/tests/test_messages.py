@@ -267,6 +267,18 @@ def test_a_wish_not_met_is_a_text_of_a_desk_marked_from_its_field():
             Part(text="a pool", quoted_from=source, wish="not_met")
 
 
+@pytest.mark.parametrize("quoted_from", ["booking_desk", "request"])
+def test_an_ask_stands_on_codes_own_part_alone(quoted_from):
+    """An ask is code's: a text of a desk, or a party's name, asks the customer for nothing. It
+    changes no text of the record."""
+    asking = Part(text="Answer yes.", ask="confirm_choice")
+    assert joined([Part(text="Option 1.\n"), asking]) == "Option 1.\n\nAnswer yes."
+    with pytest.raises(ValidationError, match="ask"):
+        Part(text="Answer yes.", quoted_from=quoted_from, ask="confirm_choice")
+    with pytest.raises(ValidationError, match="ask"):
+        Part(text="Answer yes.", ask="pay")
+
+
 def test_a_quoted_part_holds_one_line():
     for broken in ("two\nlines", "two\rlines", "two lines"):
         with pytest.raises(ValidationError, match="one line"):

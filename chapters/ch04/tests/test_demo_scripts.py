@@ -49,7 +49,7 @@ from agentic_eda.broker import WireEvent
 from agentic_eda.memory_broker import InMemoryBroker
 from agentic_eda.publishing import derived_id
 from travel_agency import event_types as types
-from travel_agency.events.customer import SENT_TO, WishShown
+from travel_agency.events.customer import SENT_TO, Ask, WishShown
 
 GOALS = Path(__file__).parent.parent / "goals"
 ACT_1, ACT_2 = ACTS["a_trip_in_one_chat"], ACTS["two_parties"]
@@ -654,6 +654,33 @@ def test_a_record_of_what_was_sent_prints_each_partys_name_under_the_requests_la
     )
 
 
+@pytest.mark.parametrize("before", ["code's own part", "a quoted part"])
+def test_an_ask_stands_under_a_label_of_the_terminals_from_its_field(before):
+    """The label at column 0 is the script's, chosen by the part's `ask`: a part of the same text
+    with no `ask` stands among the record's lines, with no label."""
+    if before == "a quoted part":
+        parts = [{"text": "a pool", "quoted_from": "booking_desk", "wish": "not_met"}, {"text": ""}]
+        line = "    \N{CROSS MARK} a pool"
+    else:
+        parts, line = [{"text": "Option 1: 1,490.00 USD.\n"}], "  Option 1: 1,490.00 USD."
+    asking = {"text": "Answer yes in your next message.", "ask": "confirm_choice"}
+    entry = {"seq": 5, "kind": "record", "text": "", "parts": [*parts, asking]}
+
+    assert web_chat.shown(entry) == (
+        f"The agency's record:\n{line}\n{web_chat.ASKS['confirm_choice']}\n"
+        "  Answer yes in your next message."
+    )
+    entry["parts"][-1] = {"text": asking["text"]}
+    assert column_0(web_chat.shown(entry)) == [web_chat.LABELS["record"]]
+
+
+def test_a_part_of_an_ask_of_no_row_raises():
+    entry = {"seq": 5, "kind": "record", "text": "", "parts": [{"text": "Pay now.", "ask": "pay"}]}
+
+    with pytest.raises(KeyError):
+        web_chat.shown(entry)
+
+
 def test_the_front_desks_words_carry_one_marker_for_each_sent_item_from_its_fields():
     entry = {
         "seq": 2,
@@ -804,6 +831,7 @@ def test_a_part_of_a_mark_of_no_row_raises():
 def test_the_scripts_table_of_markers_holds_a_row_for_each_pair_set_by_the_front_desk():
     assert set(web_chat.MARKERS) == {(desk, request) for request, desk in SENT_TO.items()}
     assert set(web_chat.WISH_MARKS) == set(get_args(WishShown))
+    assert set(web_chat.ASKS) == set(get_args(Ask))
 
 
 # --- the fixed acts: Act 3
