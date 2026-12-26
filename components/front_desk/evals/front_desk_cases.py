@@ -186,27 +186,6 @@ Piece = Literal[
     "wish",  # the measure of a wish naming a quality and none
 ]
 
-# One-line descriptions of each `Piece`, passed inside items so no list of pieces is written twice.
-PIECE_DESCRIPTIONS: dict[Piece, str] = {
-    "adults": "The number of adults in each party.",
-    "child_age": "A child's age at the end of the trip.",
-    "infant_seat": "Whether an infant under 2 travels on a lap or in a seat.",
-    "adult_or_child": "Whether a traveller is an adult or a child.",
-    "grouping": "How the travellers are grouped into parties and bookings.",
-    "origin": "A journey's departure city or airport.",
-    "destination": "A journey's destination city or airport.",
-    "date": "A journey's departure date.",
-    "return": "Whether there is a return flight, and from where.",
-    "stay_city": "A stay's city.",
-    "stay_dates": "A stay's check-in and check-out dates.",
-    "rooms": "The number of rooms for a stay of more than one adult.",
-    "budget": "Whether there is a budget on a new trip, and its amount.",
-    "currency": "A budget's currency.",
-    "which_meant": "Which trip, proposal, or item a message refers to.",
-    "bought_together": "Which flights are bought as one booking when left open.",
-    "wish": "How strictly or by what measure an open wish is meant.",
-}
-
 # The five structural piece kinds read by `request_words` to check that `preferences` carries no
 # trip-structure fields.
 REQUEST_PIECE_KINDS: tuple[tuple[str, str], ...] = (

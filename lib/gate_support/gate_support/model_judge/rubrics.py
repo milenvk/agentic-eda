@@ -41,7 +41,6 @@ class Rubric:
     extra_call_args: dict[str, Any] = field(default_factory=dict)
     min_held: int = 12
     held_marked_by: Literal["hand", "model"] = "hand"
-    has_flips: bool = True
     units_as_list: bool = False  # one list of keyed rows, for more units than a schema's fields hold
 
     def build_units(self, item: Item) -> list[UnitSpec]:
@@ -192,7 +191,6 @@ STATEMENT_CHECK = Rubric(
     render_fn=_render_statement_check,
     clean_fn=_clean_statement_check,
     min_held=12,
-    has_flips=True,
 )
 
 
@@ -323,7 +321,6 @@ REQUEST_WORDS = Rubric(
     render_fn=_render_request_words,
     clean_fn=_clean_request_words,
     min_held=12,
-    has_flips=True,
 )
 
 
@@ -414,7 +411,6 @@ SAME_ASK = Rubric(
     max_tokens=8192,
     min_held=10,
     held_marked_by="model",
-    has_flips=True,
     units_as_list=True,
 )
 

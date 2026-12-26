@@ -275,13 +275,11 @@ def evaluate_bar(
     verdicts: Sequence[items.Verdict],
     flips: Sequence[items.FlipMark] = (),
     min_held: int | None = None,
-    has_flips: bool | None = None,
     held_readings: int = 1,
 ) -> BarReport:
     """Evaluate all lines of `rubric_name`'s validation bar on its own sets alone."""
     rubric = rubrics.get_rubric(rubric_name)
     req_held = rubric.min_held if min_held is None else min_held
-    check_flips = rubric.has_flips if has_flips is None else has_flips
 
     verdict_by_sha: dict[str, items.Verdict] = {}
     for v in verdicts:
@@ -384,34 +382,33 @@ def evaluate_bar(
         )
     )
 
-    # 4. Flips against earlier pattern (where the rubric replaces one)
-    if check_flips:
-        dedup_flips: dict[tuple[str, str], items.FlipMark] = {}
-        for f in flips:
-            if f.rubric != rubric_name:
-                continue
-            fkey = (f.item_id, f.item_sha256)
-            prev_f = dedup_flips.get(fkey)
-            if prev_f is not None and prev_f.adjudication != f.adjudication:
-                raise JudgeRefused(
-                    f"conflicting flip adjudications for {f.item_id!r} ({f.item_sha256[:12]})"
-                )
-            dedup_flips[fkey] = f
-        rubric_flips = list(dedup_flips.values())
-        judge_wrong_flips = sum(1 for f in rubric_flips if f.adjudication != "judge_right")
-        n_flips = len(rubric_flips)
-        flips_ok = n_flips - judge_wrong_flips
-        flips_met = judge_wrong_flips <= 1
-        lines.append(
-            BarLine(
-                name="pool flips",
-                passed=flips_ok,
-                total=n_flips,
-                met=flips_met,
-                lower_bound_95=None,
-                detail=f"{judge_wrong_flips} classed not judge_right (at most 1 allowed)",
+    # 4. Flips against the pattern replaced by the rubric
+    dedup_flips: dict[tuple[str, str], items.FlipMark] = {}
+    for f in flips:
+        if f.rubric != rubric_name:
+            continue
+        fkey = (f.item_id, f.item_sha256)
+        prev_f = dedup_flips.get(fkey)
+        if prev_f is not None and prev_f.adjudication != f.adjudication:
+            raise JudgeRefused(
+                f"conflicting flip adjudications for {f.item_id!r} ({f.item_sha256[:12]})"
             )
+        dedup_flips[fkey] = f
+    rubric_flips = list(dedup_flips.values())
+    judge_wrong_flips = sum(1 for f in rubric_flips if f.adjudication != "judge_right")
+    n_flips = len(rubric_flips)
+    flips_ok = n_flips - judge_wrong_flips
+    flips_met = judge_wrong_flips <= 1
+    lines.append(
+        BarLine(
+            name="pool flips",
+            passed=flips_ok,
+            total=n_flips,
+            met=flips_met,
+            lower_bound_95=None,
+            detail=f"{judge_wrong_flips} classed not judge_right (at most 1 allowed)",
         )
+    )
 
     # 5. Three-vote unanimity across held + built
     all_eval_items = [*held_items, *built_items]

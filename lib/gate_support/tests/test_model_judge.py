@@ -504,7 +504,6 @@ def test_exact_bounds_match_design_table_and_bar_evaluates_all_five_lines():
         verdicts=verdicts,
         flips=[],
         min_held=12,
-        has_flips=True,
     )
     assert report.met is True
 
@@ -520,7 +519,6 @@ def test_exact_bounds_match_design_table_and_bar_evaluates_all_five_lines():
         verdicts=bad_verdicts,
         flips=[],
         min_held=12,
-        has_flips=True,
     )
     assert bad_report.met is False
 
@@ -774,7 +772,6 @@ async def test_built_defect_strictness_vote_counts_content_dedup_and_flips(
         verdicts=[],
         flips=[f_other],
         min_held=0,
-        has_flips=True,
     )
     flips_line = next(line for line in rep.lines if line.name == "pool flips")
     assert flips_line.total == 0 and flips_line.met is True
@@ -796,7 +793,6 @@ async def test_built_defect_strictness_vote_counts_content_dedup_and_flips(
             verdicts=[],
             flips=[f_a, f_b],
             min_held=0,
-            has_flips=True,
         )
 
 

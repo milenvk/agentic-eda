@@ -5,7 +5,6 @@ from __future__ import annotations
 import copy
 import json
 from pathlib import Path
-from typing import get_args
 
 import checks
 import front_desk_cases as fdc
@@ -19,8 +18,6 @@ from pydantic import ValidationError
 
 
 def test_every_scripts_wishes_due_are_verbatim_spans_and_a_missing_span_is_refused():
-    assert set(fdc.PIECE_DESCRIPTIONS) == set(get_args(fdc.Piece))
-    assert all(desc.strip() for desc in fdc.PIECE_DESCRIPTIONS.values())
     assert [key for key, _ in fdc.REQUEST_PIECE_KINDS] == [
         "who_travels",
         "places",
