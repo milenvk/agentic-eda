@@ -18,7 +18,7 @@ from aiokafka.structs import TopicPartition
 
 from agentic_eda import broker as port
 from agentic_eda import kafka_broker
-from agentic_eda.broker import PoisonPill, PortFailure, WireEvent
+from agentic_eda.broker import InvalidEventFormat, PortFailure, UnprocessableEvent, WireEvent
 from agentic_eda.kafka_broker import KafkaEventBroker, decode, encode, topic_for
 from agentic_eda.lanes import Watermark
 
@@ -731,13 +731,13 @@ async def test_a_port_failure_counts_toward_no_cap(fake_kafka):
     assert fake_kafka.last.commits == [{BOOKING: 1}]
 
 
-async def test_a_poison_pill_is_parked_at_once(fake_kafka):
+async def test_an_unprocessable_event_is_parked_at_once(fake_kafka):
     broker = KafkaEventBroker("kafka:9092", client_name="test", retry_delay=0, max_attempts=3)
     attempts: list[str] = []
 
     async def handler(event: WireEvent) -> None:
         attempts.append(event.id)
-        raise PoisonPill("booking.TripRequested event-1 never validates")
+        raise UnprocessableEvent("BookingAgent has no Trip 1 for booking.TripRequested event-1")
 
     await broker.subscribe("booking.TripRequested", handler)
     fake_kafka.prepared.append({BOOKING: [record(0, make_event(), b"trip-1")]})
@@ -752,13 +752,13 @@ async def test_a_poison_pill_is_parked_at_once(fake_kafka):
     assert fake_kafka.last.commits == [{BOOKING: 1}]
 
 
-async def test_without_a_cap_a_poison_pill_is_acknowledged(fake_kafka, caplog):
+async def test_without_a_cap_an_unprocessable_event_is_acknowledged(fake_kafka, caplog):
     broker = KafkaEventBroker("kafka:9092", client_name="test", retry_delay=0)
     attempts: list[str] = []
 
     async def handler(event: WireEvent) -> None:
         attempts.append(event.id)
-        raise PoisonPill("booking.TripRequested event-1 never validates")
+        raise InvalidEventFormat("booking.TripRequested event-1 never validates")
 
     await broker.subscribe("booking.TripRequested", handler)
     fake_kafka.prepared.append({BOOKING: [record(0, make_event(), b"trip-1")]})
@@ -797,6 +797,7 @@ async def test_a_record_that_is_no_cloudevent_is_parked_at_once(fake_kafka):
 
     assert handled == ["event-1"]  # the event behind it is not held up
     assert (topic, value, key) == ("dlq.booking", b'{"hello": "world"}', b"trip-1")
+    assert dict(headers)["failure"].startswith(b"InvalidEventFormat(")
     assert ("attempts", b"1") in headers
     assert fake_kafka.last.seeks == []  # no retry: the same bytes would fail the same way
 

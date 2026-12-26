@@ -3,11 +3,11 @@ message becomes a `Message` with the next `seq`, the event's `time` and its corr
 `MessageReceived` answers it; a message delivered again is stored once and answered once;
 a storing refused at its commit runs again and stores the message once, under the
 next `seq` of the committed `Customer`; and a message whose event holds no time with an offset
-is a poison pill, since it fails the same way on every delivery.
+is an invalid event, since it fails the same way on every delivery.
 """
 
 import pytest
-from agentic_eda.broker import PoisonPill, WireEvent
+from agentic_eda.broker import InvalidEventFormat, WireEvent
 from agentic_eda.publishing import derived_id, publish_fact
 from conftest import ANNA, DAVID, SOURCE, committed_meanwhile, iso
 from front_desk import app as served
@@ -69,7 +69,7 @@ async def test_a_message_delivered_again_is_stored_once_and_answered_once(storin
 
     assert [m["content"] for m in storing.messages(ANNA)] == ["Lisbon in March?"]
     assert len(storing.broker.of_type(RECEIVED)) == 1
-    assert storing.broker.failed == [] and storing.broker.poisoned == []
+    assert storing.broker.failed == [] and storing.broker.unprocessable == []
 
 
 async def test_three_messages_stored_in_turn_each_publish_their_own_seq(storing):
@@ -112,11 +112,13 @@ async def test_a_storing_refused_at_its_commit_runs_again_and_stores_the_message
     assert received.id == derived_id(SOURCE, "chat-1", RECEIVED, 0)
     (customer, _) = await storing.customer(ANNA)
     assert customer["message_count"] == 2
-    assert storing.broker.failed == [] and storing.broker.poisoned == []
+    assert storing.broker.failed == [] and storing.broker.unprocessable == []
 
 
 @pytest.mark.parametrize("time", [{"time": "2027-02-01T09:30:00"}, {}], ids=["no offset", "none"])
-async def test_a_message_whose_event_holds_no_time_with_an_offset_is_a_poison_pill(storing, time):
+async def test_a_message_whose_event_holds_no_time_with_an_offset_is_an_invalid_event(
+    storing, time
+):
     event = WireEvent(
         id="chat-of-no-time",
         type="customer.ChatCustomerSent",
@@ -127,7 +129,7 @@ async def test_a_message_whose_event_holds_no_time_with_an_offset_is_a_poison_pi
         **time,
     )
 
-    with pytest.raises(PoisonPill):
+    with pytest.raises(InvalidEventFormat):
         await served.activator.activate(event)
 
     assert storing.messages(ANNA) == []

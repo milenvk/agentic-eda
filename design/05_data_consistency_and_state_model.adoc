@@ -541,8 +541,10 @@ force at that point and not against the finished system.
   is. The Booking agent and the Planner answer by their rule instead (The Trip's Operations,
   below).
 * **Two silent acknowledgments** (closed in ch 10, poison pills). A malformed event, and an
-  event about a state missing from the store, are raised by the activator as a `PoisonPill`, and a record that is no CloudEvent by the
-  adapter itself; the adapter acknowledges a `PoisonPill` until a cap is set;
+  event about a state missing from the store, are raised by the activator as an
+  `UnprocessableEvent` (the first as its subclass, `InvalidEventFormat`), and a record that is no
+  CloudEvent by the adapter itself, as an `InvalidEventFormat` too; the adapter acknowledges an
+  `UnprocessableEvent` until a cap is set;
   a store restored from an older backup meets the second for every trip opened since. From
   ch 10 both go to `dlq.<context>` instead, with the record's key, so that a store restored
   from a backup leaves a replayable trace rather than dropping every newer trip's events.
@@ -1653,8 +1655,8 @@ again as its one re-plan for lapsed offers, and so sets the mark. A refusal is r
 that the events published with it (the plan requests of a selection refused for expired
 offers) are not lost. The refusal carries the requester's `customer_id`, so it reaches the
 requester and tells the trip's owner nothing. A request naming a trip absent from the store
-is a poison pill to the activator, parked where a cap is set and acknowledged where none is
-(The Activation Protocol, above), and its caller hears nothing.
+is an unprocessable event to the activator, parked where a cap is set and acknowledged where
+none is (The Activation Protocol, above), and its caller hears nothing.
 
 **Lining up the dates: one rule, one function.** The library holds the link rule
 (`travel_agency/stay_links.py`, `links`), since two components read it: the component's
@@ -2526,9 +2528,9 @@ Repeated in a few sentences in the ch 3 README:
   trip, unchanged. A birthday after an item's end and up to the trip's end therefore plans
   that item's child one year older than at the item's end.
 * **A plan is not addressed to its requester.** Every consumer of `planning.PlanProposed`
-  receives every plan. A plan whose `subject` names none of a consumer's states is a poison
-  pill there, and one naming a state by chance matches no awaited request, since event ids
-  are unique.
+  receives every plan. A plan whose `subject` names none of a consumer's states is an
+  unprocessable event there, and one naming a state by chance matches no awaited request, since
+  event ids are unique.
 
 Limits stated where they arise, above: a party's unlinked items are not checked against each
 other, and linking reads dates alone (Lining up the dates); past the build's limit, the

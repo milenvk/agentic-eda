@@ -145,7 +145,7 @@ async def test_on_postgres_the_app_tells_a_fact_and_a_messages_id_is_not_taken_f
         await desk.settled()
         await desk.tell(itinerary_approved(), "fact-1", correlation="chat-1")
         await desk.settled()
-    assert broker.failed == [] and broker.poisoned == []
+    assert broker.failed == [] and broker.unprocessable == []
     (sent,) = desk.answered("fact-1")
     assert sent.type == "customer.ChatFrontDeskSent"
     assert (sent.data["customer_id"], sent.data["seq"]) == (ANNA, 5)  # after the two replies

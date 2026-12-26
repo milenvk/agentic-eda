@@ -1557,7 +1557,7 @@ class Player:
         closing = self.closing(played)
         failed = [
             repr(error)[:300]
-            for event, error in [*self.broker.failed, *self.broker.poisoned]
+            for event, error in [*self.broker.failed, *self.broker.unprocessable]
             if event.id == played.received
         ]
         answers = list(closing["answers"]) if closing is not None else []

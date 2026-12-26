@@ -3,7 +3,7 @@ chapter's directory, beside the Planner's package.
 
 The request is published as the script publishes it, a plain dictionary with a
 `correlationid` and no key. The Planner echoes a request's key on its plan, and still the
-request is refused for its data first: the poison pill says that it never validates, and the
+request is refused for its data first: the error says that it never validates, and the
 log names the three fields broken, never the key.
 """
 
@@ -15,7 +15,7 @@ from conftest import FakeAirline, FakeHotels, FakeModel, declarations, graph
 from malformed_request import NOT_A_PLAN_REQUEST, SOURCE
 
 from agentic_eda.activator import Activator
-from agentic_eda.broker import PoisonPill
+from agentic_eda.broker import InvalidEventFormat
 from agentic_eda.memory_broker import InMemoryBroker
 from travel_agency.event_types import PLAN_REQUESTED
 
@@ -30,7 +30,7 @@ async def test_act_twos_request_is_refused_for_its_data_before_its_missing_key(
     )
 
     with caplog.at_level(logging.WARNING):
-        with pytest.raises(PoisonPill, match="never validates") as parked:
+        with pytest.raises(InvalidEventFormat, match="never validates") as parked:
             await activator.activate(request)
 
     assert "partitionkey" not in str(parked.value)

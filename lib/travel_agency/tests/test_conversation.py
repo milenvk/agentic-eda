@@ -2,7 +2,7 @@
 entry, from a stored row's fields, and an event announcing an entry."""
 
 import pytest
-from agentic_eda.broker import PoisonPill, WireEvent
+from agentic_eda.broker import InvalidEventFormat, WireEvent
 from pydantic import ValidationError
 from travel_agency.conversation import Part, SentItem, parts_of, read, sent_of
 from travel_agency.events.customer import MessageReceived
@@ -76,6 +76,6 @@ def test_an_event_of_the_front_desk_is_read_with_a_field_of_a_later_build_ignore
     assert held == MessageReceived(customer_id=1, seq=3, channel="sms")
 
 
-def test_an_event_holding_no_message_is_a_poison_pill():
-    with pytest.raises(PoisonPill, match="customer.MessageReceived e-1 holds no message"):
+def test_an_event_holding_no_message_is_an_invalid_event():
+    with pytest.raises(InvalidEventFormat, match="customer.MessageReceived e-1 holds no message"):
         read(MessageReceived, event(customer_id=1))

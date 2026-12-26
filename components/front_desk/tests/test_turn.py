@@ -21,7 +21,7 @@
   or of the agency's system; a turn run again on an unchanged log sends the same first
   request, byte for byte;
 - a `MessageReceived` delivered again runs no second turn, and one naming no
-  stored message is a poison pill;
+  stored message is an unprocessable event;
 - a reply of spaces alone is never sent: the model is asked again;
 - a turn at the limit of ten model requests sends nothing staged, sets no selection, ends the
   selection held in a record, and stores the record of the turn failed; tool calls with
@@ -46,6 +46,7 @@ import litellm
 import pytest
 import scripted
 from agentic_eda import eda
+from agentic_eda.broker import UnprocessableEvent
 from agentic_eda.publishing import derived_id, publish_fact
 from conftest import ANNA, DAVID, SOURCE, committed_meanwhile, iso
 from facts import TRIP_ID, option, the_picks
@@ -165,7 +166,7 @@ async def test_a_stored_message_is_answered_by_one_turn_and_its_reply_stored_wit
     assert sent.id == derived_id(SOURCE, received.id, SENT, 0)
     (request,) = scripted.requests()
     assert conversation(request) == [("user", "Is Lisbon nice in March?")]
-    assert talking.broker.failed == [] and talking.broker.poisoned == []
+    assert talking.broker.failed == [] and talking.broker.unprocessable == []
 
 
 async def test_the_reply_is_published_before_the_requests_staged_by_the_turn(talking):
@@ -311,7 +312,7 @@ async def test_a_customer_of_an_earlier_build_with_no_answered_mark_fails_at_loa
 
     ((failed, error),) = talking.broker.failed
     assert failed.type == "customer.ChatCustomerSent"  # the activation storing the message
-    assert "answered_seq" in str(error) and talking.broker.poisoned == []
+    assert "answered_seq" in str(error) and talking.broker.unprocessable == []
     assert scripted.requests() == [] and talking.messages(ANNA) == []
     with pytest.raises(ValidationError, match="answered_seq"):
         eda.read_tolerantly(Customer, customer)  # as the activator loads it
@@ -339,7 +340,7 @@ async def test_a_customer_of_a_later_build_holding_a_field_unknown_here_is_loade
     await talking.say(ANNA, "Is Lisbon nice in March?", "chat-1")
     await talking.settled()
 
-    assert talking.broker.failed == [] and talking.broker.poisoned == []
+    assert talking.broker.failed == [] and talking.broker.unprocessable == []
     assert len(talking.messages(ANNA)) == 2
     assert "nickname" not in (await customers.load(ANNA))[0]
 
@@ -784,7 +785,7 @@ async def test_with_45_messages_a_request_holds_9_and_earlier_ones_are_read_back
 # --- a redelivery
 
 
-async def test_a_message_received_naming_no_stored_message_is_a_poison_pill(talking):
+async def test_a_message_received_naming_no_stored_message_is_an_unprocessable_event(talking):
     """A `MessageReceived` naming a `seq` with no stored message (a database put back from
     a backup older than the topic) fails its turn the same way on every delivery."""
     scripted.script(scripted.says("Noted.", times=None))
@@ -793,14 +794,14 @@ async def test_a_message_received_naming_no_stored_message_is_a_poison_pill(talk
     await publish_fact(talking.broker, SOURCE, received, attributes, id="received-of-nothing")
     await talking.settled()
 
-    ((poisoned, _),) = talking.broker.poisoned
-    assert poisoned.id == "received-of-nothing"
+    ((event, error),) = talking.broker.unprocessable
+    assert event.id == "received-of-nothing" and type(error) is UnprocessableEvent
     assert talking.broker.failed == []
     assert scripted.requests() == []
     assert talking.messages(ANNA) == []
 
 
-async def test_a_message_received_naming_a_missing_message_among_stored_ones_is_poison(
+async def test_a_message_received_naming_a_missing_message_among_stored_ones_is_unprocessable(
     talking,
 ):
     scripted.script(scripted.says("Noted.", times=None))
@@ -822,7 +823,8 @@ async def test_a_message_received_naming_a_missing_message_among_stored_ones_is_
     await publish_fact(talking.broker, SOURCE, received, attributes, id="received-of-a-gap")
     await talking.settled()
 
-    assert [event.id for event, _ in talking.broker.poisoned] == ["received-of-a-gap"]
+    ((event, error),) = talking.broker.unprocessable
+    assert event.id == "received-of-a-gap" and type(error) is UnprocessableEvent
     assert talking.broker.failed == []
     assert scripted.requests() == []
 
@@ -852,14 +854,14 @@ async def test_a_stored_message_beyond_the_read_of_a_count_behind_fails_and_is_n
     await publish_fact(talking.broker, SOURCE, received, attributes, id="received-behind")
     await talking.settled()
 
-    assert talking.broker.poisoned == []
+    assert talking.broker.unprocessable == []
     ((failed, error),) = talking.broker.failed
     assert failed.id == "received-behind"
     assert "message 10 of customer 1 is stored" in str(error)
     assert scripted.requests() == []
 
 
-async def test_a_message_received_naming_a_message_of_the_front_desk_is_poison_with_why(
+async def test_a_message_received_naming_a_message_of_the_front_desk_is_unprocessable_with_why(
     talking,
 ):
     scripted.script(scripted.says("Noted.", times=None))
@@ -877,9 +879,9 @@ async def test_a_message_received_naming_a_message_of_the_front_desk_is_poison_w
     await publish_fact(talking.broker, SOURCE, received, attributes, id="received-of-a-reply")
     await talking.settled()
 
-    ((poisoned, poison),) = talking.broker.poisoned
-    assert poisoned.id == "received-of-a-reply"
-    assert "message 1 of customer 1 is the Front Desk's" in str(poison)
+    ((event, error),) = talking.broker.unprocessable
+    assert event.id == "received-of-a-reply" and type(error) is UnprocessableEvent
+    assert "message 1 of customer 1 is the Front Desk's" in str(error)
     assert talking.broker.failed == []
     assert scripted.requests() == []
 

@@ -98,7 +98,7 @@ async def a_turn(talking, *responses: list, said: str = SAID, id: str = "chat-1"
     scripted.script(*rules, scripted.says("Done."))
     await talking.say(ANNA, said, id)
     await talking.settled()
-    assert talking.broker.failed == [] and talking.broker.poisoned == []
+    assert talking.broker.failed == [] and talking.broker.unprocessable == []
     records = scripted.requests()
     assert len(records) == len(responses) + 1
     return [answer_of(m) for m in records[-1]["messages"] if m.get("role") == "tool"]

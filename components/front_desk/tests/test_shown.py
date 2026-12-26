@@ -106,7 +106,7 @@ async def turn_of(talking, said: str, *calls: dict) -> list[dict]:
     scripted.script(scripted.answers(*calls, last_contains=[said]), scripted.says("Noted."))
     await talking.say(ANNA, said, f"chat-{before}")
     await talking.settled()
-    assert talking.broker.failed == [] and talking.broker.poisoned == []
+    assert talking.broker.failed == [] and talking.broker.unprocessable == []
     return talking.messages(ANNA)[before:]
 
 

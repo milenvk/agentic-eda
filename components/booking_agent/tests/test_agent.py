@@ -693,7 +693,7 @@ async def test_an_answer_naming_no_request_is_answered_with_nothing_and_its_own_
     assert (await stored(system)).items == read_trip(before).items
     assert system.journal.created_store.rows == {}
     assert "answer-of-nothing names no request: it holds no causationid" in caplog.text
-    assert system.broker.failed == [] and system.broker.poisoned == []
+    assert system.broker.failed == [] and system.broker.unprocessable == []
 
 
 async def test_a_stored_plan_whose_brief_holds_a_field_of_a_later_build_is_read_in_a_later_activation(  # fmt: skip
@@ -714,7 +714,7 @@ async def test_a_stored_plan_whose_brief_holds_a_field_of_a_later_build_is_read_
         await send(system, rejection, "rejection-1")
 
     assert len(system.of_turn("rejection-1")) == 1
-    assert system.broker.failed == [] and system.broker.poisoned == []
+    assert system.broker.failed == [] and system.broker.unprocessable == []
 
 
 def read_trip(loaded) -> Trip:
@@ -787,7 +787,7 @@ async def test_an_answer_to_no_awaited_request_is_answered_with_nothing_and_crea
     assert system.published("answer-1") == []
     assert "no request request-never-asked is awaited" in caplog.text
     assert system.journal.created_store.rows == {}
-    assert system.broker.failed == [] and system.broker.poisoned == []
+    assert system.broker.failed == [] and system.broker.unprocessable == []
 
 
 async def test_an_answer_arriving_before_the_others_is_kept_as_a_plan_and_answered_with_nothing(

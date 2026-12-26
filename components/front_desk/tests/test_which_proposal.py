@@ -155,7 +155,7 @@ async def answer_of(talking, made: dict, runs: int = 1, at=None) -> dict:
     )
     await talking.say(ANNA, SAID, "chat-1", at=at)
     await talking.settled()
-    assert talking.broker.failed == [] and talking.broker.poisoned == []
+    assert talking.broker.failed == [] and talking.broker.unprocessable == []
     requested = scripted.requests()
     (answer,) = scripted.tool_answers(requested[-1], requested[-2])
     return answer

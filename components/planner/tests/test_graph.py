@@ -42,7 +42,7 @@ from pydantic import ValidationError
 
 from agentic_eda import connect, console, eda
 from agentic_eda.activator import Activator
-from agentic_eda.broker import PoisonPill, WireEvent
+from agentic_eda.broker import InvalidEventFormat, WireEvent
 from agentic_eda.contracts import data_of
 from planner import graph as graph_module
 from planner import notes
@@ -700,7 +700,7 @@ def hosted(model, airline, hotels, monkeypatch, published: list | None = None):
 async def test_a_valid_request_published_with_no_key_is_parked_before_any_model_is_asked(
     model, airline, hotels, monkeypatch
 ):
-    """The Planner echoes the request's key on its plan: a request with none is a poison pill
+    """The Planner echoes the request's key on its plan: a request with none is an invalid event
     at the start, naming the attribute, and nothing is searched, asked or published."""
     handlers, activator = hosted(model, airline, hotels, monkeypatch)
     asked = WireEvent(
@@ -712,7 +712,7 @@ async def test_a_valid_request_published_with_no_key_is_parked_before_any_model_
     )
 
     async with activator.running():
-        with pytest.raises(PoisonPill, match="partitionkey") as parked:
+        with pytest.raises(InvalidEventFormat, match="partitionkey") as parked:
             await handlers[PLAN_REQUESTED](asked)
     assert PLAN_REQUESTED in str(parked.value) and "req-9" in str(parked.value)
     assert model.asked == [] and hotels.asked == []
@@ -790,7 +790,7 @@ async def test_a_plan_request_with_an_amount_too_large_for_money_is_parked_as_ne
     )
 
     async with activator.running():
-        with pytest.raises(PoisonPill):  # parked or acknowledged, never delivered again
+        with pytest.raises(InvalidEventFormat):  # parked or acknowledged, never delivered again
             await handlers[PLAN_REQUESTED](asked)
     assert airline.searches == []
 

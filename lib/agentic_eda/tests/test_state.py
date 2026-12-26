@@ -13,7 +13,7 @@ from pydantic import BaseModel
 
 from agentic_eda import connect, eda
 from agentic_eda.activator import Activator, NoAnswer, core
-from agentic_eda.broker import PortFailure
+from agentic_eda.broker import PortFailure, UnprocessableEvent
 from agentic_eda.memory_broker import InMemoryBroker
 from agentic_eda.memory_journal import InMemoryJournal
 from agentic_eda.memory_state_store import InMemoryStateStore
@@ -190,7 +190,7 @@ async def test_a_redelivered_request_finds_its_trip_and_causes_nothing_twice(sys
     assert len(store.rows) == 1
 
 
-async def test_an_event_about_a_state_the_store_never_had_is_a_poison_pill(system):
+async def test_an_event_about_a_state_the_store_never_had_is_an_unprocessable_event(system):
     broker, _ = system
     async with activator().running():
         await broker.publish(TRIP_CREATED, "Elsewhere", {"trip_id": 99, "origin": "NYC"})
@@ -198,8 +198,9 @@ async def test_an_event_about_a_state_the_store_never_had_is_a_poison_pill(syste
 
     assert broker.of_type(PLAN_REQUESTED) == []
     assert broker.failed == []  # never retried: nothing creates the trip later
-    ((poisoned, poison),) = broker.poisoned
-    assert poisoned.type == TRIP_CREATED and "has no Trip 99" in str(poison)
+    ((event, error),) = broker.unprocessable
+    assert event.type == TRIP_CREATED and "has no Trip 99" in str(error)
+    assert type(error) is UnprocessableEvent
 
 
 async def test_a_failing_store_is_a_port_failure_and_not_the_events(system, monkeypatch):

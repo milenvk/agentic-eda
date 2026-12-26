@@ -17,7 +17,7 @@ from starlette.applications import Starlette
 
 from agentic_eda import connect, eda
 from agentic_eda.activator import Activator, RejectedAnswer
-from agentic_eda.broker import PoisonPill, WireEvent, filled
+from agentic_eda.broker import InvalidEventFormat, WireEvent, filled
 from agentic_eda.contracts import render_key
 from agentic_eda.memory_broker import InMemoryBroker
 from agentic_eda.memory_journal import InMemoryJournal
@@ -285,7 +285,7 @@ async def test_an_echo_of_the_key_at_the_component_parks_a_cause_without_one_bef
         invoked.append(request)
         return PLANNED
 
-    with pytest.raises(PoisonPill, match=f"{ITEM_ASKED} ask-1 .*partitionkey"):
+    with pytest.raises(InvalidEventFormat, match=f"{ITEM_ASKED} ask-1 .*partitionkey"):
         await activate(planner(agent, echo=eda.echo("partitionkey")), broker, asked(**attributes))
     assert invoked == [] and broker.published == []
 
@@ -304,7 +304,7 @@ async def test_an_echo_of_the_key_at_the_publish_refuses_a_cause_without_one_bef
         eda.activation().state.asked += 1
         eda.activation().answer(ItemAsked(words="w"), echo=eda.echo("partitionkey"))
 
-    with pytest.raises(PoisonPill, match=f"{TRIP_NOTED} note-1 .*partitionkey"):
+    with pytest.raises(InvalidEventFormat, match=f"{TRIP_NOTED} note-1 .*partitionkey"):
         await activate(booking(agent), broker, noted(trip_id, **attributes))
     assert len(invoked) == 1  # the agent ran: the publish's echo is known once it is handed
     assert broker.published == []
@@ -317,8 +317,8 @@ async def test_an_echo_of_the_key_through_publish_raises_in_the_agents_frame(bro
     async def agent(request):
         try:
             await eda.publish(PLANNED, echo=eda.echo("partitionkey"))
-        except PoisonPill as poison:
-            caught.append(poison)  # the agent's to handle: the library adds nothing for it
+        except InvalidEventFormat as error:
+            caught.append(error)  # the agent's to handle: the library adds nothing for it
         return ItemPlanned(words="a cabin")
 
     (answered,) = await activate(planner(agent, order_by=(1,)), broker, asked())
@@ -331,12 +331,12 @@ async def test_an_event_both_malformed_and_keyless_is_refused_for_its_data_alone
     activator = planner(returning(PLANNED), echo=eda.echo("partitionkey"))
     malformed = filled(ITEM_ASKED, "Script", {"word": 3}, id="ask-1", attributes={"correlationid": "w-1"})  # fmt: skip
 
-    with pytest.raises(PoisonPill, match="never validates") as refused:
+    with pytest.raises(InvalidEventFormat, match="never validates") as refused:
         await activate(activator, broker, malformed)
 
     assert "partitionkey" not in str(refused.value)
     assert "words" in caplog.text and "partitionkey" not in caplog.text
-    with pytest.raises(PoisonPill, match="partitionkey"):  # the same event made valid
+    with pytest.raises(InvalidEventFormat, match="partitionkey"):  # the same event made valid
         await activate(activator, broker, asked(correlationid="w-1"))
 
 

@@ -71,7 +71,7 @@ async def answering(talking, publish, words: str, id: str, *calls: dict) -> None
     scripted.script(*rules, scripted.says("Noted.", times=None))
     await publish(ANNA, words, id)
     await talking.settled()
-    assert talking.broker.failed == [] and talking.broker.poisoned == []
+    assert talking.broker.failed == [] and talking.broker.unprocessable == []
 
 
 def a_trip(trips) -> None:
@@ -213,7 +213,7 @@ async def test_a_fact_is_told_on_no_channel_until_a_reply_of_its_workflow_stands
 
     assert storing.answered("fact-1") == []
     assert [m["kind"] for m in storing.messages(ANNA)] == ["customer"]
-    assert storing.broker.failed == [] and storing.broker.poisoned == []
+    assert storing.broker.failed == [] and storing.broker.unprocessable == []
 
     await the_reply(storing, "chat")
     await storing.tell(trip_created(), "fact-2", correlation="flow-1")

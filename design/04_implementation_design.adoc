@@ -21,7 +21,8 @@ measuring a run.
 * **`agentic_eda`, the library** (`lib/agentic_eda/`, distributed as `agentic-eda`). Built
   through ch 3: the `EventBroker` port (`broker.py`, with `WireEvent`, `PARTITION_KEY`,
   `filled`, the one definition of a published event's defaults for every adapter, and
-  the two exceptions an adapter treats specially, `PortFailure` and `PoisonPill`), its Kafka
+  the two exceptions treated specially by an adapter, `PortFailure` and `UnprocessableEvent`, the
+  second with its subclass `InvalidEventFormat` for a malformed event), its Kafka
   adapter and its in-memory adapter for tests, the per-key lanes, `connect`, `envelope` (the
   `ContextAttributes` imported by both the port and the contracts, so neither imports the
   other, with the rule of an effect's `correlationid` and `causationid`, `correlation_of` and
@@ -212,8 +213,8 @@ class EventBroker(Protocol):
   its replicas share its subscription, and every other component receives every event
   (Subscription Mechanics, below).
 * The port has no nack, no defer, and no key parameter. Returning from a handler acknowledges;
-  raising redelivers under at-least-once, with two exceptions the port module defines: a
-  `PoisonPill`, an event that can never be handled, is parked or acknowledged, and a
+  raising redelivers under at-least-once, with two exceptions defined by the port module: an
+  `UnprocessableEvent`, an event that can never be handled, is parked or acknowledged, and a
   `PortFailure`, a failure of a store or a broker and not of the event, counts toward no
   cap on the attempts. The key travels in `attributes`, under the name the
   port module states once as `PARTITION_KEY`, so producers and adapters never spell it twice.
@@ -497,8 +498,8 @@ about, in its publisher's naming, and the library sets it.
   default does not step in. The Planner echoes both at its component
   (`echo=eda.echo("subject", "partitionkey")`), so every plan carries the `subject` and the key
   of its request, unread. The precondition: a cause with no `partitionkey`, or with one of empty
-  text, is a `PoisonPill` naming the event and the attribute wherever that key is echoed. At the
-  component it is checked at the start of every activation, after the event's data validates
+  text, is an `InvalidEventFormat` naming the event and the attribute wherever that key is echoed.
+  At the component it is checked at the start of every activation, after the event's data validates
   and before the state is loaded or the agent invoked, so an event both malformed and keyless is
   refused for its data alone; at the publish it is checked where the fact is resolved, before
   the commit for `answer` and inside the call for `eda.publish`, after the agent has run.
@@ -587,9 +588,9 @@ name one. The mapping is the same from ch 1 to the end of the book, and the port
   `lanes.submit`: when `not self._handlers_for(event.type)` (for example `FrontDesk`'s own
   `*FrontDeskSent` and `PreferencesUpdated` records sharing `record.key = str(customer_id)` on
   `customer`), `watermark.finished(partition, record.offset)` runs immediately without queuing a
-  lane item, while raw-byte decode `PoisonPill` records still submit `_handle` for standard
-  parking and logging. The reason for one topic per context is the ordering contract: an ordering
-  broker orders per key within one topic, so two events of one aggregate on two topics are
+  lane item, while raw-byte decode `InvalidEventFormat` records still submit `_handle` for
+  standard parking and logging. The reason for one topic per context is the ordering contract: an
+  ordering broker orders per key within one topic, so two events of one aggregate on two topics are
   unordered whatever their key. One topic per context serves the first of the contract's three
   conditions, all of an aggregate's events on one topic (`05_data_consistency_and_state_model.adoc`). Ch 1 shows the mapping in one listing
   and says why in one sentence; the record key is null until the ch 2 practical introduces
@@ -686,10 +687,10 @@ name one. The mapping is the same from ch 1 to the end of the book, and the port
   on its ports and by a store as `StaleVersion`, retries without a cap, because the event is
   sound (a `StaleVersion` reaches the adapter only after the activator's five reruns, each
   after a random wait of up to 100 ms, The Agent Activator, below, so one conflict on one key no longer pauses the
-  replica); a `PoisonPill`, raised by the activator for an event that can never be handled, is
-  parked at once, or acknowledged where no cap is set. A record the adapter cannot decode
-  as a CloudEvent is a `PoisonPill` too, raised by the adapter itself, since the same bytes
-  fail the same way on every delivery. `connect.event_broker` reads the cap
+  replica); an `UnprocessableEvent`, raised by the activator for an event that can never be
+  handled, is parked at once, or acknowledged where no cap is set. A record not
+  decodable as a CloudEvent is one too, an `InvalidEventFormat` raised by the adapter itself,
+  since the same bytes fail the same way on every delivery. `connect.event_broker` reads the cap
   from `MAX_ATTEMPTS`. The register of what the
   protocol leaves open, with each gap's closing, is in
   `05_data_consistency_and_state_model.adoc`, The Activation Protocol.
@@ -865,10 +866,11 @@ model an adapter concern. The activator owns five things.
   undeclared fields is named in the catalog as code (below), with the test pinning it. The
   agent receives the data as that class, with the event's attributes beside it in
   `attributes_`, and never as an `WireEvent`, and from ch 13 the producer's identity; a
-  rejected event is logged and raised as a `PoisonPill`, acknowledged by the adapter until a
-  cap is set and dead-lettered from ch 10, and it never reaches the handler; an event about a
-  state missing from the store is the same `PoisonPill`. Outbound: the same contract on every
-  publish, each fact built strictly, and each fact's `partitionkey` (from the class's fields,
+  rejected event is logged and raised as an `InvalidEventFormat`, acknowledged by the adapter
+  until a cap is set and dead-lettered from ch 10, and it never reaches the handler; an event
+  about a state missing from the store is raised as the base class, `UnprocessableEvent`, and
+  treated the same. Outbound: the same contract on every publish, each fact built strictly, and
+  each fact's `partitionkey` (from the class's fields,
   or from the source named at the publish or at the component) and its `subject`, resolved by
   one precedence (Attributes, above). A
   pattern added to a field of a published contract, as on the codes of the shared contracts
@@ -882,7 +884,7 @@ model an adapter concern. The activator owns five things.
   never by a `max_length` of the schema, so no schema handed to a model changes, and a
   requester tells the refusal by the error's type and fields, never by its words. Every class
   holding the list inherits the check, a builder and a reader alike: a request over the bound
-  built outside the contract's classes fails at the activator as a poison pill, a fault of its
+  built outside the contract's classes fails at the activator as an invalid event, a fault of its
   writer's code told to no customer, and a state stored by an earlier build holding one fails
   at load, a tightening met by a fresh start as a pattern is. So is a change of a field's type:
   an option's `gives_up` holds entries, each a wish and the parties left without it, so a Trip,
@@ -903,8 +905,8 @@ model an adapter concern. The activator owns five things.
   `eda.state(Customer, key="customer_id", read_only=False)`. Refused when the module loads: a
   field not declared by its class, an attribute neither a context attribute nor one of the
   library's extensions, a class in `key_for` not consumed or also in `created_by`, and an
-  attribute as `key`. At an activation a key value missing, null, or refused by `int()` is a
-  `PoisonPill` naming the event and its locator),
+  attribute as `key`. At an activation a key value missing, null, or refused by `int()` is an
+  `InvalidEventFormat` naming the event and its locator),
   and one `attach` line on the app that hosts the agent; the activator does the rest. A
   component may attach a second activator to the same app: each activator has its own
   subscriptions, and both share the component's name and consumer group. No component of the
@@ -1500,9 +1502,9 @@ items).
   decrements `self._in_flight` for each staged item; on any earlier exit (`finally` in
   `Activator.activate`), `inbox.rollback()` prepends `reversed(inbox._staged)` back onto the
   front of `self._queues[key]` and clears `inbox._staged`, preventing dropped items or a
-  wedged `Watermark` across both retry seeks and non-raising `PoisonPill` or `max_attempts` DLQ
-  exits. One declaration uses `LaneInbox`, `interrupting=[...]` (ch 7): `PlannerAgent`
-  declares `interrupting=[PlanRequested]`, abandoning the stale run with
+  wedged `Watermark` across both retry seeks and non-raising `UnprocessableEvent` or
+  `max_attempts` DLQ exits. One declaration uses `LaneInbox`, `interrupting=[...]` (ch 7):
+  `PlannerAgent` declares `interrupting=[PlanRequested]`, abandoning the stale run with
   `planning.PlanRequestSuperseded` and starting again from a clean state with the newer
   request. The lane is the item's, by the key handed by the Booking agent and echoed on the
   Planner's facts, so only a newer request for the same item supersedes a run, and the other items of the trip go on being planned.

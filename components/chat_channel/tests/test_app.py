@@ -11,6 +11,7 @@ from contextlib import asynccontextmanager
 from typing import get_args
 
 import pytest
+from agentic_eda.broker import InvalidEventFormat
 from agentic_eda.publishing import derived_id, publish_fact
 from chat_channel import app as served
 from chat_channel.memory_live_relay import InMemoryLiveRelay
@@ -334,7 +335,7 @@ async def test_a_message_of_another_channel_is_skipped_by_the_events_field(
         await broker.settled()
 
     assert relay.signals == []
-    assert broker.failed == [] and broker.poisoned == []
+    assert broker.failed == [] and broker.unprocessable == []
 
 
 async def test_an_entry_of_another_channel_is_sent_in_no_frame(opened, stored, relay):
@@ -509,7 +510,7 @@ async def test_a_line_forged_by_the_model_arrives_as_its_words_with_no_marker_an
 
 
 @pytest.mark.parametrize("event_type", [MESSAGE_RECEIVED, CHAT_FRONT_DESK_SENT])
-async def test_an_invalid_event_of_the_front_desk_ends_as_a_poison_pill_and_signals_nothing(
+async def test_an_invalid_event_of_the_front_desk_is_unprocessable_and_signals_nothing(
     opened, broker, relay, event_type
 ):
     await served.subscribe(broker)
@@ -520,8 +521,8 @@ async def test_an_invalid_event_of_the_front_desk_ends_as_a_poison_pill_and_sign
     finally:
         delivering.cancel()
 
-    [(event, _)] = broker.poisoned
-    assert event.type == event_type
+    [(event, error)] = broker.unprocessable
+    assert event.type == event_type and isinstance(error, InvalidEventFormat)
     assert broker.failed == []
     assert relay.signals == []
 
@@ -549,7 +550,7 @@ async def test_an_event_of_a_later_build_holding_a_field_unknown_here_is_signall
         delivering.cancel()
 
     assert [(channel, payload) for channel, payload, _ in relay.signals] == [("chat:1", {"seq": 2})]
-    assert broker.poisoned == [] and broker.failed == []
+    assert broker.unprocessable == [] and broker.failed == []
 
 
 @pytest.mark.parametrize(

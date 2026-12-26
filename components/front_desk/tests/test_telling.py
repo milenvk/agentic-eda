@@ -3,14 +3,15 @@ Front Desk's reply in its workflow, found by the routing lookup, as one record a
 announcing it (on two channels: `test_channels.py`), its own text written by code from typed values
 and a supplier's values, with references and never an id, and each free text of the fact a part of
 its own, quoted from the desk sending it, below one line of code's naming that desk. A fact of a
-workflow with no reply is told on no channel; a fact naming a customer missing from the store is a
-poison pill.
+workflow with no reply is told on no channel; a fact naming a customer missing from the store is an
+unprocessable event.
 """
 
 import re
 from datetime import UTC, datetime, timedelta, timezone
 
 import pytest
+from agentic_eda.broker import UnprocessableEvent
 from agentic_eda.publishing import derived_id
 from conftest import ANNA, DAVID, SOURCE, iso
 from facts import (
@@ -156,7 +157,7 @@ async def test_each_fact_is_told_once_on_chat_in_a_record_with_its_text_and_no_i
     assert parts and named.get("reference") in (None, "79K4LU", "79K4LU-1")
     assert named == records.subject_of(fact)  # the trip and the proposal, as fields
     assert not [id for id in IDS if id in text]
-    assert desk.broker.failed == [] and desk.broker.poisoned == []
+    assert desk.broker.failed == [] and desk.broker.unprocessable == []
 
 
 @pytest.mark.parametrize(
@@ -293,14 +294,14 @@ async def test_a_wish_asked_by_a_party_missing_from_the_requirements_names_it_by
     # a fact of another writer, never one of the Booking agent's
     text = await told(desk, trip_created(wish("w1", "a cot", by=[ANNA, 3])))
     assert text.endswith(wished("", "the whole trip", "a cot", "Anna", "  party 3"))
-    assert desk.broker.failed == [] and desk.broker.poisoned == []
+    assert desk.broker.failed == [] and desk.broker.unprocessable == []
 
 
 async def test_a_wish_on_an_item_missing_from_the_requirements_names_it_by_its_number(desk):
     # a fact of another writer, never one of the Booking agent's
     text = await told(desk, trip_created(wish("w1", "a sea view", items=[2, 4])))
     assert text.endswith(wished("", f"{ITEM_2} and item 4", "a sea view", "Anna"))
-    assert desk.broker.failed == [] and desk.broker.poisoned == []
+    assert desk.broker.failed == [] and desk.broker.unprocessable == []
 
 
 # --- the reasons of the Booking agent, quoted as written
@@ -616,16 +617,16 @@ async def test_a_fact_of_a_trip_opened_by_a_script_says_nothing_stores_nothing_p
 
     assert desk.answered("fact-1") == []
     assert [m["kind"] for m in desk.messages(ANNA)] == ["customer", "agent"]
-    assert desk.broker.poisoned == [] and desk.broker.failed == []
+    assert desk.broker.unprocessable == [] and desk.broker.failed == []
 
 
-async def test_a_fact_naming_a_customer_missing_from_the_store_is_a_poison_pill(desk):
+async def test_a_fact_naming_a_customer_missing_from_the_store_is_an_unprocessable_event(desk):
     missing = trip_action_refused().model_copy(update={"customer_id": 99})
     await desk.tell(missing, "fact-1", correlation="chat-1")
     await desk.settled()
 
-    ((event, _),) = desk.broker.poisoned
-    assert event.id == "fact-1"
+    ((event, error),) = desk.broker.unprocessable
+    assert event.id == "fact-1" and type(error) is UnprocessableEvent
     assert desk.answered("fact-1") == []
 
 

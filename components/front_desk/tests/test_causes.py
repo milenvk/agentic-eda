@@ -42,7 +42,7 @@ async def answer_of_one_call(talking, made: dict | list, id: str = "chat-1") -> 
     scripted.script(*rules, scripted.says("Done."))
     await talking.say(ANNA, SAID, id)
     await talking.settled()
-    assert talking.broker.failed == [] and talking.broker.poisoned == []
+    assert talking.broker.failed == [] and talking.broker.unprocessable == []
     answered = [m for m in scripted.requests()[-1]["messages"] if m.get("role") == "tool"]
     return json.loads(answered[-1]["content"])  # the call of this turn, the last answered
 
@@ -551,7 +551,7 @@ async def test_a_call_sent_back_by_the_framework_is_stored_with_its_mark_and_no_
     )
     await talking.say(ANNA, SAID, "chat-1")
     await talking.settled()
-    assert talking.broker.failed == [] and talking.broker.poisoned == []
+    assert talking.broker.failed == [] and talking.broker.unprocessable == []
     told = [m for m in scripted.requests()[-1]["messages"] if m.get("role") == "tool"]
 
     (run,) = [row for row in talking.messages(ANNA) if row["kind"] == "run"]

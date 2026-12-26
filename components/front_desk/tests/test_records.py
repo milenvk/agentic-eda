@@ -776,7 +776,7 @@ async def turn_of(talking, said: str, *calls: dict, id: str, words: str = "Noted
     scripted.script(*rules, scripted.says(words, times=None))
     await talking.say(ANNA, said, id)
     await talking.settled()
-    assert talking.broker.failed == [] and talking.broker.poisoned == []
+    assert talking.broker.failed == [] and talking.broker.unprocessable == []
 
 
 async def test_a_record_of_a_choice_sent_names_the_request_published_by_its_activation(

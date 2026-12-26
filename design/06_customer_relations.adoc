@@ -2716,7 +2716,7 @@ turn's record.
   `lanes.submit`: if `not self._handlers_for(event.type)` (for example, `FrontDesk`'s own outbound
   `*FrontDeskSent` and `PreferencesUpdated` records on `customer` sharing `record.key = str(customer_id)`),
   `watermark.finished(partition, record.offset)` runs immediately without `lanes.submit`, while
-  raw-byte decode `PoisonPill`s still submit `_handle` for standard parking.
+  raw-byte decode `InvalidEventFormat` records still submit `_handle` for standard parking.
 
 == Chapter 4 and `BookingAgent`: the Trip's Refusals
 
@@ -2752,7 +2752,7 @@ no refusal names another request. What Customer Relations relies on:
 4. **A rejection:** `reject` refuses an unknown proposal, a past proposal, and a rejection while
    plan requests are awaited; otherwise `ProposalRejected` follows, and then a new proposal or
    a question.
-5. **A trip that does not exist:** a request naming one is a poison pill to the activator,
+5. **A trip that does not exist:** a request naming one is an unprocessable event to the activator,
    acknowledged where no cap of attempts is set, as in Chapter 4, and parked where one is;
    its caller hears nothing (`05_data_consistency_and_state_model.adoc`, Guards on every
    request about a trip).

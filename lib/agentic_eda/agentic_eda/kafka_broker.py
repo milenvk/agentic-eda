@@ -17,7 +17,15 @@ from cloudevents.core.bindings import kafka
 from cloudevents.core.v1.event import CloudEvent
 
 from . import reports
-from .broker import EventHandler, PoisonPill, PortFailure, WireEvent, filled, handlers_for
+from .broker import (
+    EventHandler,
+    InvalidEventFormat,
+    PortFailure,
+    UnprocessableEvent,
+    WireEvent,
+    filled,
+    handlers_for,
+)
 from .console import format_event
 from .lanes import Attempts, Lanes, Watermark
 
@@ -79,12 +87,12 @@ def decode(record: ConsumerRecord) -> WireEvent:
 
 
 def _decoded(record: ConsumerRecord) -> WireEvent:
-    """The record as an event, or a ``PoisonPill`` where it is no CloudEvent."""
+    """The record as an event, or an ``InvalidEventFormat`` where it is no CloudEvent."""
     try:
         return decode(record)
     except Exception as error:
         # The same bytes fail the same way on every delivery, so a retry would never end.
-        raise PoisonPill(f"{record.topic} offset {record.offset} is no CloudEvent: {error!r}") from error
+        raise InvalidEventFormat(f"{record.topic} offset {record.offset} is no CloudEvent: {error!r}") from error  # fmt: skip
 
 
 class _PartitionListener(ConsumerRebalanceListener):
@@ -148,9 +156,9 @@ class KafkaEventBroker:
     ``max_attempts`` caps the deliveries of one record to this process: at the cap the
     record is parked on its context's dead-letter topic, ``dlq.<context>``, with its key,
     and the loop moves past it. Unset, a failing record is delivered again without end.
-    A ``PortFailure`` counts toward no cap, since the event is sound, and a ``PoisonPill``
-    is parked at once, or acknowledged where there is no cap. A record that is no
-    CloudEvent is a ``PoisonPill`` too.
+    A ``PortFailure`` counts toward no cap, since the event is sound, and an
+    ``UnprocessableEvent`` is parked at once, or acknowledged where there is no cap. A record
+    that is no CloudEvent is one too, an ``InvalidEventFormat``.
     """
 
     def __init__(
@@ -324,8 +332,8 @@ class KafkaEventBroker:
                     await handler(event)
         except PortFailure:
             raise  # the event is sound: delivered again, and counted toward no cap
-        except PoisonPill as poison:
-            await self._park(record, poison, attempts=1)
+        except UnprocessableEvent as error:
+            await self._park(record, error, attempts=1)
         except Exception as error:
             failed = attempts.failed(partition, record.offset)
             if self._max_attempts is None or failed < self._max_attempts:

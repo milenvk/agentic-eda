@@ -62,7 +62,7 @@ async def test_a_text_finds_its_customer_and_a_phone_shows_its_own_entries(on_po
         await broker.settled()
         shown = (await client.get(f"/phones/{DAVID['phone']}/messages")).json()["messages"]
 
-    assert broker.failed == [] and broker.poisoned == []
+    assert broker.failed == [] and broker.unprocessable == []
     assert [each["seq"] for each in shown] == [1, 3]
     sent = [r.getMessage() for r in caplog.records if r.getMessage().startswith("sent to")]
     assert sent == [f"sent to {DAVID['phone']} from 'Travel Agency front desk': 'Which dates?'"]

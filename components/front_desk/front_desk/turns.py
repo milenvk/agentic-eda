@@ -3,8 +3,7 @@
 - A customer's message, on the chat or by SMS, is stored, as a `customer` entry with the next
   `seq` on the channel of its event's class (`STORED_ON`), and answered by `MessageReceived`, so
   that the message is in the store before any model runs. An event whose `time` is missing or
-  holds no offset is a poison pill: it fails the same way on every
-  delivery.
+  holds no offset is an invalid event: it fails the same way on every delivery.
 - `MessageReceived` is handled by the model turn: every message of the customer stored and
   not yet answered is answered with the view of its window (`history.view`), the model's real
   history, and the turn stages its entries, each with the next `seq`: first its records of the
@@ -20,8 +19,8 @@
   the record of the turn failed, and no `run` entry is stored. No code reads the model's words: the
   channel marks each request from its `sent` item, and code writes what a new trip or a change
   holds from the staging tool's answer. An event naming a `seq` with no stored message, or an entry
-  of the Front Desk, is a poison pill; one naming a message stored beyond the window's read fails
-  plainly, and is delivered again.
+  of the Front Desk, is an unprocessable event; one naming a message stored beyond the window's
+  read fails plainly, and is delivered again.
 - A fact of another context is told on the channel of the Front Desk's own reply in the fact's
   workflow, the `agent` entry of the turn sending the request, found by the routing lookup, as one
   record of the fact received, written in the form of that channel, and its `*FrontDeskSent` event.
@@ -46,7 +45,7 @@ from datetime import UTC, date, datetime
 
 from agentic_eda import eda
 from agentic_eda.activator import Activation
-from agentic_eda.broker import PoisonPill
+from agentic_eda.broker import InvalidEventFormat, UnprocessableEvent
 from agentic_eda.contracts import EventContract
 from agentic_eda import envelope
 from agentic_eda.state_view import StateView
@@ -166,7 +165,7 @@ async def turn(activation: Activation, request: MessageReceived) -> None:
     one entry of its own, and nothing staged or set by the turn stands: a selection loaded ends
     there, as at any entry (`stage`). A model call raising any other error fails the activation, and
     the event is delivered again: the message is stored already. An event naming a `seq` with no
-    stored message, or an entry of the Front Desk, is a poison pill.
+    stored message, or an entry of the Front Desk, is an unprocessable event.
     """
     customer: Customer = activation.state
     if request.seq <= customer.answered_seq:
@@ -179,7 +178,7 @@ async def turn(activation: Activation, request: MessageReceived) -> None:
             opened.messages, customer.customer_id, request.seq, count, customer.answered_seq
         )
     except LookupError as missing:
-        raise PoisonPill(f"{activation.event.type} {activation.event.id}: {missing}") from missing
+        raise UnprocessableEvent(f"{activation.event.type} {activation.event.id}: {missing}") from missing  # fmt: skip
     newest = window.unanswered[-1]
     channel = channel_of(newest)
     viewed = history.view(window.rows, frozenset(agent.tools.tools))
@@ -266,11 +265,11 @@ def store(activation: Activation, request: EventContract) -> None:
     """The customer's message, stored with the next `seq` on the channel of its event's class,
     the event's `time` as stamped by that channel, and the event's correlation id; then
     `MessageReceived`, naming the channel. An event whose `time` is missing or holds no offset
-    is a poison pill, since no message is stored without the moment of its sending."""
+    is an invalid event, since no message is stored without the moment of its sending."""
     time = request.attributes_.time
     if time is None or time.utcoffset() is None:
         event = activation.event
-        raise PoisonPill(f"{event.type} {event.id} holds no time with an offset: {time}")
+        raise InvalidEventFormat(f"{event.type} {event.id} holds no time with an offset: {time}")
     message = stage(
         activation,
         turn=None,

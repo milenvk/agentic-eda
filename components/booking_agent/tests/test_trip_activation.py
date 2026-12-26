@@ -15,7 +15,7 @@ from contextlib import asynccontextmanager
 import pytest
 from agentic_eda import connect, eda
 from agentic_eda.activator import Activator
-from agentic_eda.broker import WireEvent
+from agentic_eda.broker import InvalidEventFormat, UnprocessableEvent, WireEvent
 from agentic_eda.contracts import data_of, render_key
 from agentic_eda.memory_broker import InMemoryBroker
 from agentic_eda.memory_journal import InMemoryJournal
@@ -302,7 +302,7 @@ async def test_an_answer_holding_a_field_unknown_to_its_class_is_recorded(broker
 
     (row,) = journal.created_store.rows.values()
     assert (row["state"]["request_id"], row["state"]["item"]) == (request.id, 2)
-    assert broker.failed == [] and broker.poisoned == []
+    assert broker.failed == [] and broker.unprocessable == []
 
 
 async def test_an_answer_in_a_lane_of_no_shape_is_recorded_on_the_item_awaiting_its_cause(
@@ -334,8 +334,9 @@ async def test_an_answer_of_the_earlier_shape_validates_and_is_parked_for_its_mi
         earlier = {**data_of(an_answer(request)), "trip_id": 1, "item": 2, "request_id": "1-2"}
         await published_by_hand(broker, request, earlier, subject=None)
 
-    ((_, poison),) = broker.poisoned
-    assert "subject" in str(poison) and "never validates" not in str(poison)
+    ((_, error),) = broker.unprocessable
+    assert isinstance(error, InvalidEventFormat)
+    assert "subject" in str(error) and "never validates" not in str(error)
     assert journal.created_store.rows == {}
     assert (await journal.state_store.load(1))[0] == before
 
@@ -360,7 +361,7 @@ async def test_a_stored_trip_holding_fields_of_a_later_build_is_loaded_and_its_a
 
     assert len(journal.created_store.rows) == 2
     assert journal.state_store.rows[1]["version"] > version
-    assert broker.failed == [] and broker.poisoned == []
+    assert broker.failed == [] and broker.unprocessable == []
 
 
 async def test_a_stored_brief_of_the_earlier_build_fails_at_load_by_its_missing_wishes(
@@ -409,19 +410,19 @@ async def test_an_answer_to_no_awaited_request_answers_nothing(broker, journal):
     assert journal.created_store.rows == {}
     after, _ = await journal.state_store.load(1)
     assert after == before
-    assert broker.failed == [] and broker.poisoned == []
+    assert broker.failed == [] and broker.unprocessable == []
 
 
 @pytest.mark.parametrize(
-    "subject, refusal",
+    "subject, raised, refusal",
     [
-        (None, "names no Trip: its attribute subject is missing or null"),
-        ("trip 1", "names no Trip: its attribute subject 'trip 1' is no id"),
-        ("9", "has no Trip 9"),
+        (None, InvalidEventFormat, "names no Trip: its attribute subject is missing or null"),
+        ("trip 1", InvalidEventFormat, "names no Trip: its attribute subject 'trip 1' is no id"),
+        ("9", UnprocessableEvent, "has no Trip 9"),
     ],
 )
-async def test_an_answer_whose_subject_locates_no_trip_is_a_poison_pill(
-    broker, journal, subject, refusal
+async def test_an_answer_whose_subject_locates_no_trip_is_an_unprocessable_event(
+    broker, journal, subject, raised, refusal
 ):
     async with activator().running():
         await send(broker, requested(PAIR, preferences=WORDS), "request-1")
@@ -439,8 +440,8 @@ async def test_an_answer_whose_subject_locates_no_trip_is_a_poison_pill(
         )
         await broker.settled()
 
-    ((_, poison),) = broker.poisoned
-    assert refusal in str(poison)
+    ((_, error),) = broker.unprocessable
+    assert type(error) is raised and refusal in str(error)
     assert journal.created_store.rows == {}
     after, _ = await journal.state_store.load(1)
     assert after == before

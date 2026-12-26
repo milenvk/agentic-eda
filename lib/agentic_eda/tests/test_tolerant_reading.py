@@ -177,7 +177,7 @@ async def test_an_inbound_event_with_fields_unknown_to_its_forbidding_class_is_r
         "trip_id": 7, "room": {"beds": 2}, "view": {"side": "sea"}, "event_type": ROOM_ASKED,
     }  # fmt: skip
     assert broker.of_type(ROOM_HELD)[0].data == {"trip_id": 7, "beds": 2}
-    assert broker.failed == [] and broker.poisoned == []
+    assert broker.failed == [] and broker.unprocessable == []
 
 
 def test_a_forbidding_class_refuses_an_undeclared_field_however_it_is_built():
@@ -243,7 +243,7 @@ async def test_an_inbound_event_of_a_class_declaring_nothing_is_read_tolerantly(
     await deliver(keeper(Stay), broker, STAY_OPENED, {"guest": "Ana", "floor": 3})
 
     assert broker.of_type(STAY_NOTED)[0].data == {"stay_id": 1, "nights": 1}
-    assert broker.failed == [] and broker.poisoned == []
+    assert broker.failed == [] and broker.unprocessable == []
 
 
 def test_the_attributes_and_the_type_are_fields_of_a_forbidding_class():
@@ -293,9 +293,9 @@ async def test_a_stored_document_lacking_a_required_field_fails_at_its_load(brok
 
     await deliver(keeper(Tracked, created=False), broker, NIGHT_ADDED, {"stay_id": stay_id})
 
-    ((_, error),) = broker.failed  # delivered again: not a poison pill
+    ((_, error),) = broker.failed  # delivered again: not an unprocessable event
     assert isinstance(error, ValidationError) and "guest" in str(error)
-    assert broker.poisoned == [] and broker.of_type(STAY_NOTED) == []
+    assert broker.unprocessable == [] and broker.of_type(STAY_NOTED) == []
 
 
 async def test_a_forbidding_state_with_a_computed_field_loads_its_own_document(broker, journal):

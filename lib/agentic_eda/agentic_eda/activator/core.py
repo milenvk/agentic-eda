@@ -34,10 +34,11 @@ runs the activation again on the committed state, a bounded number of times befo
 the refusal to the adapter like any other failure of a port.
 
 Every fact leaves under an id derived from the inbound event, so an activation run again
-states the same facts under the same ids. An event that can never be handled, malformed or
-about a state missing from the store, is raised as a ``PoisonPill`` for the adapter to park
-or acknowledge, and a failure of a port call as a ``PortFailure``, which an adapter capping
-the attempts does not count: the event is sound.
+states the same facts under the same ids. An event that can never be handled is raised for the
+adapter to park or acknowledge: as an ``UnprocessableEvent`` where its state is missing from
+the store, and as its subclass ``InvalidEventFormat`` where it is malformed. A failure of a
+port call is raised as a ``PortFailure``, not counted by an adapter capping the attempts: the
+event is sound.
 """
 
 import asyncio
@@ -54,7 +55,14 @@ from dataclasses import dataclass, field
 from pydantic import BaseModel, ValidationError
 
 from .. import connect
-from ..broker import PARTITION_KEY, EventBroker, PoisonPill, PortFailure, WireEvent
+from ..broker import (
+    PARTITION_KEY,
+    EventBroker,
+    InvalidEventFormat,
+    PortFailure,
+    UnprocessableEvent,
+    WireEvent,
+)
 from ..contracts import EventContract, Nothing, binding_of, read_tolerantly, stated
 from ..delivery import delivering
 from ..envelope import IDENTITY_TOKEN, ContextAttributes, caused_by
@@ -301,8 +309,8 @@ class Activator:
     async def activate(self, event: WireEvent) -> None:
         """One activation: returning acknowledges the event, raising redelivers it.
 
-        A ``PoisonPill`` is the exception: the event can never be handled, and the adapter
-        parks or acknowledges it instead of delivering it again.
+        An ``UnprocessableEvent`` is the exception: the event can never be handled, and the
+        adapter parks or acknowledges it instead of delivering it again.
 
         A commit refused as stale is not raised at once. Another activation of the same
         state committed first, so this one is run again on the committed state, in the same
@@ -310,7 +318,7 @@ class Activator:
         """
         request = self._validated(event)
         if request is None:
-            raise PoisonPill(f"{event.type} {event.id} never validates")
+            raise InvalidEventFormat(f"{event.type} {event.id} never validates")
         if PARTITION_KEY in self._modifiers.echoed:
             echoed_key(event)  # known before the agent runs, so a cause with no key is parked now
         for rerun in range(RERUNS_AFTER_A_REFUSED_COMMIT + 1):
@@ -407,7 +415,7 @@ class Activator:
         loaded = await _port("the state store", self._store.load(state_id))
         if loaded is None:
             # Nothing creates it later, so the event would fail the same way every time.
-            raise PoisonPill(f"{self.source} has no {declared.cls.__name__} {state_id} for {event.type} {event.id}")  # fmt: skip
+            raise UnprocessableEvent(f"{self.source} has no {declared.cls.__name__} {state_id} for {event.type} {event.id}")  # fmt: skip
         document, activation.version = loaded
         # The row's id is the state's id, on a new state and a loaded one alike. A row written
         # by a later build may hold a field unknown to this build: it is read tolerantly.
@@ -416,17 +424,17 @@ class Activator:
         return True
 
     def _state_id_of(self, activation: Activation) -> int:
-        """The state's id, read where the event's class locates it: no usable value is a poison pill."""
+        """The state's id, read where the event's class locates it, or an ``InvalidEventFormat``."""
         event, declared = activation.event, self._state
         locator = declared.locator_for(self._consumed[event.type])
         named = locator.read(activation.request)
         # No state is named, and none ever will be for this event.
         if named is None:
-            raise PoisonPill(f"{event.type} {event.id} names no {declared.cls.__name__}: its {locator} is missing or null")  # fmt: skip
+            raise InvalidEventFormat(f"{event.type} {event.id} names no {declared.cls.__name__}: its {locator} is missing or null")  # fmt: skip
         try:
             return int(named)
         except (TypeError, ValueError):
-            raise PoisonPill(f"{event.type} {event.id} names no {declared.cls.__name__}: its {locator} {named!r} is no id") from None  # fmt: skip
+            raise InvalidEventFormat(f"{event.type} {event.id} names no {declared.cls.__name__}: its {locator} {named!r} is no id") from None  # fmt: skip
 
     async def _commit(self, activation: Activation) -> None:
         if self._state is None or self._state.read_only:

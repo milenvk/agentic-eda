@@ -31,12 +31,19 @@ class PortFailure(RuntimeError):
     """
 
 
-class PoisonPill(ValueError):
+class UnprocessableEvent(ValueError):
     """An event that can never be handled: it fails the same way on every delivery.
 
-    An adapter with a dead-letter topic parks it there at once; one without acknowledges
-    it, so that it never blocks the events behind it.
+    Raised as this class where the event is well formed and names something missing, such as
+    a state unknown to the store, and as ``InvalidEventFormat`` where the event itself is
+    malformed. An adapter with a dead-letter topic parks the event there at once; one without
+    acknowledges it, so that it never blocks the events behind it.
     """
+
+
+class InvalidEventFormat(UnprocessableEvent):
+    """A malformed event: its bytes, its envelope or its data cannot be read as declared."""
+
 
 # The CloudEvents partitioning extension: the attribute an adapter orders by. Events
 # sharing its value are delivered in publish order, one at a time, to one consumer.
@@ -66,7 +73,7 @@ class EventBroker(Protocol):
         """Call ``handler`` for every event of the given type.
 
         Returning from the handler acknowledges the event; raising delivers it again, with
-        two exceptions: a ``PoisonPill`` is parked or acknowledged, and a ``PortFailure``
+        two exceptions: an ``UnprocessableEvent`` is parked or acknowledged, and a ``PortFailure``
         counts toward no cap on the attempts.
         """
         ...

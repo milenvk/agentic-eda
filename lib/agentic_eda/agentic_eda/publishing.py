@@ -17,7 +17,7 @@ refusals.
 import uuid
 from dataclasses import dataclass
 
-from .broker import PARTITION_KEY, EventBroker, PoisonPill, WireEvent
+from .broker import PARTITION_KEY, EventBroker, InvalidEventFormat, WireEvent
 from .contracts import EventContract, binding_of, data_of, key_of, render_key, stated
 from .envelope import ContextAttributes
 
@@ -40,9 +40,9 @@ def echo(*names: str) -> Echo:
 
     ``eda.echo("subject", "partitionkey")`` at the component, or at the publish for the facts
     of one call. A cause with no ``subject`` gives facts with none. A cause whose
-    ``partitionkey`` is missing or is no non-empty text is a ``PoisonPill``: at the component
-    it is parked before the agent runs, so an agent consuming events published with no key
-    echoes the key at the publish, where the fact is resolved.
+    ``partitionkey`` is missing or is no non-empty text is an ``InvalidEventFormat``: at the
+    component it is parked before the agent runs, so an agent consuming events published with
+    no key echoes the key at the publish, where the fact is resolved.
     """
     return Echo(names)
 
@@ -112,7 +112,7 @@ def resolved(
     default: for ``subject`` the text handed as ``default_subject`` (the activation's state
     id), and for ``partitionkey`` the key of the class's own fields, or none. A source of
     the key for a class not stated, and a fact of a stated class with no source, are refused
-    as ``TypeError``; an echo of a cause with no key to echo is a ``PoisonPill``.
+    as ``TypeError``; an echo of a cause with no key to echo is an ``InvalidEventFormat``.
     """
     attributes = {}
     subject = _subject(publish, component, cause, default_subject)
@@ -147,10 +147,10 @@ def _key(fact: EventContract, publish: Modifiers, component: Modifiers, cause) -
 
 
 def echoed_key(cause: ContextAttributes) -> str:
-    """The cause's ``partitionkey``, to copy to a fact: a ``PoisonPill`` where there is none to copy."""
+    """The cause's ``partitionkey``, to copy to a fact: an ``InvalidEventFormat`` where it has none."""
     key = getattr(cause, PARTITION_KEY, None)
     if not isinstance(key, str) or not key:
-        raise PoisonPill(f"{cause.type} {cause.id} has no partitionkey to echo: it is missing, or no non-empty text ({key!r})")  # fmt: skip
+        raise InvalidEventFormat(f"{cause.type} {cause.id} has no partitionkey to echo: it is missing, or no non-empty text ({key!r})")  # fmt: skip
     return key
 
 

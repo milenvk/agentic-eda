@@ -7,6 +7,7 @@ from pathlib import Path
 
 import pytest
 import uvicorn
+from agentic_eda.broker import InvalidEventFormat
 from agentic_eda.delivery import delivering
 from agentic_eda.publishing import derived_id, publish_fact
 from conftest import ANNA, DAVID
@@ -146,7 +147,7 @@ async def test_an_entry_is_sent_rendered_from_its_row_each_segment_a_line_of_the
     await stored.message(5, "record", "joined", parts=parts)
     await told(broker, 5)
 
-    assert broker.failed == [] and broker.poisoned == []
+    assert broker.failed == [] and broker.unprocessable == []
     first, second = lines(caplog)
     start = f"sent to {PHONE} from 'Travel Agency records': "
     assert first.startswith(f"{start}'1/2 A question about your trip:\\n\"Would other dates do?")
@@ -180,13 +181,13 @@ async def test_an_entry_with_no_row_by_sms_fails_and_one_with_its_row_is_sent(
     ]
 
 
-async def test_an_event_holding_no_message_is_a_poison_pill(subscribed, broker):
+async def test_an_event_holding_no_message_is_an_invalid_event(subscribed, broker):
     data = {"customer_id": 1}
     await broker.publish("customer.SmsFrontDeskSent", "FrontDesk", data, id="told-9")
     await broker.settled()
 
-    ((event, _),) = broker.poisoned
-    assert event.id == "told-9"
+    ((event, error),) = broker.unprocessable
+    assert event.id == "told-9" and isinstance(error, InvalidEventFormat)
 
 
 # --- the stored entries, and the mock handset

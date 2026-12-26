@@ -2,7 +2,7 @@
 default, or the field or the attribute named for its class in ``key_for``.
 
 Every declaration is checked where it is made or where the activator is built, and a value
-unusable by an activation is a poison pill naming the event and the locator. The broker, the
+unusable by an activation is an invalid event naming the event and the locator. The broker, the
 journal and its store are the in-memory adapters.
 """
 
@@ -13,6 +13,7 @@ from pydantic import BaseModel
 
 from agentic_eda import connect, eda
 from agentic_eda.activator import Activator
+from agentic_eda.broker import InvalidEventFormat
 from agentic_eda.memory_broker import InMemoryBroker
 from agentic_eda.memory_journal import InMemoryJournal
 
@@ -164,7 +165,7 @@ async def test_each_event_locates_its_trip_as_its_class_declares(broker, journal
         {"trip_id": trip_id, "plans": 1},
         {"trip_id": trip_id, "plans": 2},
     ]
-    assert broker.failed == [] and broker.poisoned == []
+    assert broker.failed == [] and broker.unprocessable == []
 
 
 @pytest.mark.parametrize(
@@ -181,13 +182,13 @@ async def test_each_event_locates_its_trip_as_its_class_declares(broker, journal
     ],
     ids=["a missing attribute", "a null field", "a value int() refuses"],
 )
-async def test_a_value_locating_no_state_is_a_poison_pill_naming_the_event_and_its_locator(broker, journal, event_type, data, attributes, message):  # fmt: skip
+async def test_a_value_locating_no_state_is_an_invalid_event_naming_the_event_and_its_locator(broker, journal, event_type, data, attributes, message):  # fmt: skip
     async with booking_agent(LOCATORS).running():
         event = await broker.publish(event_type, "Elsewhere", data, attributes=attributes)
         await broker.settled()
 
-    ((poisoned, poison),) = broker.poisoned
-    assert poisoned.id == event.id
-    assert str(poison).startswith(f"{event_type} {event.id} names no Trip")
-    assert message in str(poison)
+    ((refused, error),) = broker.unprocessable
+    assert refused.id == event.id and isinstance(error, InvalidEventFormat)
+    assert str(error).startswith(f"{event_type} {event.id} names no Trip")
+    assert message in str(error)
     assert broker.failed == [] and broker.of_type(TRIP_RECORDED) == []

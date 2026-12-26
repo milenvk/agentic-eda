@@ -171,7 +171,7 @@ async def turn(
     scripted.script(*rules, scripted.says(MODEL_WORDS, times=None))
     await talking.say(ANNA, said, id, at=at)
     await talking.settled()
-    assert talking.broker.failed == [] and talking.broker.poisoned == []
+    assert talking.broker.failed == [] and talking.broker.unprocessable == []
     # Each run makes two requests: its opening, answered with the calls, then the words.
     requested = scripted.requests()
     return scripted.tool_answers(requested[-1], requested[-2]) if calls else []
@@ -936,7 +936,7 @@ async def test_every_sequence_of_calls_moves_the_state_by_the_table(
         at = datetime.fromisoformat(saved) - timedelta(seconds=1)
     await talking.say(ANNA, "Go on.", "chat-2", at=at)
     await talking.settled()
-    assert talking.broker.failed == [] and talking.broker.poisoned == []
+    assert talking.broker.failed == [] and talking.broker.unprocessable == []
     own = [m for m in talking.messages(ANNA) if m["content"] == "Go on."][0]["seq"]
     requested = scripted.requests()
     answers = scripted.tool_answers(requested[-1], requested[0])

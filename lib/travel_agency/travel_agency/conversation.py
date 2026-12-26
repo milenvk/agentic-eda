@@ -8,7 +8,7 @@ tables hold a row for each value read. Which kinds of entry a channel shows, and
 channel's own.
 """
 
-from agentic_eda.broker import PoisonPill, WireEvent
+from agentic_eda.broker import InvalidEventFormat, WireEvent
 from agentic_eda.contracts import EventContract, read_tolerantly
 from pydantic import BaseModel, ValidationError, model_validator
 
@@ -68,8 +68,10 @@ def sent_of(row: dict) -> list[SentItem]:
 
 def read[E: EventContract](contract: type[E], event: WireEvent) -> E:
     """An event of the Front Desk, read tolerantly, so a field stated by a later build of the
-    Front Desk is ignored here. An event holding no message is a poison pill."""
+    Front Desk is ignored here. An event holding no message is an invalid event."""
     try:
         return read_tolerantly(contract, event.data)
     except ValidationError as invalid:
-        raise PoisonPill(f"{event.type} {event.id} holds no message: {invalid}") from invalid
+        raise InvalidEventFormat(
+            f"{event.type} {event.id} holds no message: {invalid}"
+        ) from invalid

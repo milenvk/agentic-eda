@@ -4,7 +4,7 @@ import asyncio
 
 import pytest
 
-from agentic_eda.broker import PoisonPill, PortFailure
+from agentic_eda.broker import PortFailure, UnprocessableEvent
 from agentic_eda.memory_broker import InMemoryBroker
 from agentic_eda.memory_state_store import InMemoryStateStore
 from agentic_eda.state import StaleVersion
@@ -33,11 +33,11 @@ async def test_the_broker_delivers_in_publish_order_and_records_a_failing_handle
     assert broker.published[0].datacontenttype == "application/json"
 
 
-async def test_the_broker_records_a_poison_pill_apart_from_a_failure():
+async def test_the_broker_records_an_unprocessable_event_apart_from_a_failure():
     broker = InMemoryBroker()
 
     async def refuse(event):
-        raise PoisonPill("never validates")
+        raise UnprocessableEvent("has no Trip 1")
 
     await broker.subscribe("t.One", refuse)
     delivering = asyncio.create_task(broker.run())
@@ -45,7 +45,7 @@ async def test_the_broker_records_a_poison_pill_apart_from_a_failure():
     await broker.settled()
     delivering.cancel()
 
-    assert [event.id for event, _ in broker.poisoned] == ["a"]
+    assert [event.id for event, _ in broker.unprocessable] == ["a"]
     assert broker.failed == []
 
 

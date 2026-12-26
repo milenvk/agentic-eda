@@ -49,7 +49,7 @@ async def entry_of(talking, said: str, *calls: dict, id: str = "chat-1") -> dict
     scripted.script(*rules, scripted.says(WORDS, times=None))
     await talking.say(ANNA, said, id)
     await talking.settled()
-    assert talking.broker.failed == [] and talking.broker.poisoned == []
+    assert talking.broker.failed == [] and talking.broker.unprocessable == []
     rows = talking.messages(ANNA)
     at = max(place for place, row in enumerate(rows) if row["kind"] == "agent")
     entry = rows[at]

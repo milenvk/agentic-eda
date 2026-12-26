@@ -23,7 +23,7 @@ from pydantic import BaseModel, ValidationError
 from starlette.applications import Starlette
 
 from agentic_eda import connect, eda
-from agentic_eda.broker import PoisonPill, WireEvent
+from agentic_eda.broker import InvalidEventFormat, WireEvent
 from agentic_eda.activator import Activator, NoAnswer, RejectedAnswer
 from agentic_eda.activator.adapters import adapter_for
 from agentic_eda.activator.declarations import PureConsumer, produced_classes
@@ -181,14 +181,14 @@ async def test_a_credential_never_reaches_the_agent(broker):
     assert not hasattr(seen[0], "identitytoken")
 
 
-async def test_a_malformed_event_is_rejected_before_the_agent_as_a_poison_pill(broker):
+async def test_a_malformed_event_is_rejected_before_the_agent_as_an_invalid_event(broker):
     called = []
 
     async def plan(request):
         called.append(request)
 
     malformed = WireEvent(id="req-2", type=PLAN_REQUESTED, source="s", data={"trip_id": "t"})
-    with pytest.raises(PoisonPill):  # the adapter parks or acknowledges it, and never retries
+    with pytest.raises(InvalidEventFormat):  # parked or acknowledged, never delivered again
         await activate(plan, broker, malformed)
     assert called == [] and broker.published == []
 

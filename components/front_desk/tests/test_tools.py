@@ -68,7 +68,7 @@ async def a_turn(talking, *calls, said: str = SAID, id: str = "chat-1") -> list:
     )
     await talking.say(ANNA, said, id)
     await talking.settled()
-    assert talking.broker.failed == [] and talking.broker.poisoned == []
+    assert talking.broker.failed == [] and talking.broker.unprocessable == []
     first, second = scripted.requests()
     return [answer_of(m) for m in second["messages"] if m.get("role") == "tool"]
 
