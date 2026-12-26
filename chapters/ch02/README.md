@@ -57,9 +57,14 @@ Two more settings of the Planner are read from `.env`, and both are optional.
 unset. It is the number of rows ranked well by the model, so it belongs to the
 model: 60 did best of the values measured. A value other than a whole number of at least 1
 stops the Planner at start, with the reason in its log. A plan holds at most 64
-alternatives whatever the setting. `LLM_REASONING_EFFORT` is sent with every model call of
-the Planner as LiteLLM's `reasoning_effort`, and only when set: unset, the model reasons as
-it does by default. A local model on Ollama reasons by default, and on the `ollama_chat/`
+alternatives whatever the setting. The Ollama blocks of `.env.example` set it to 20, so that
+the ranking request fits Ollama's context length (see
+[Local models with Ollama](../../README.md#local-models-with-ollama)). The acts below are
+described at 60. At 20, code also narrows a stay with a room left in more than 20 hotels to
+the few beaten by no other before the model ranks them, and the plan's note says so.
+`LLM_REASONING_EFFORT` is sent with every model call of the Planner as LiteLLM's
+`reasoning_effort`, and only when set: unset, the model reasons as it does by default. A local
+model on Ollama reasons by default, and on the `ollama_chat/`
 route LiteLLM turns `LLM_REASONING_EFFORT=none` into Ollama's `think: false`, which switches
 the reasoning off. Where LiteLLM lists the arguments of the model's route and
 `reasoning_effort` is not among them, the Planner logs a warning at start.
@@ -388,6 +393,7 @@ is in [its README](../../components/planner/evals/README.md).
   start it again.
 - **Port 8001 is taken.** Change the published port of `airline-reservation-system` in
   `compose.yaml`. Nothing inside the stack uses it.
-- **Ollama is slow.** A request is several model calls. See
-  [Local models with Ollama](../../README.md#local-models-with-ollama) in the repository
-  README for the GPU options.
+- **Ollama is slow, or a plan ignores the wishes.** A request is several model calls, and the
+  ranking request is long. A request longer than Ollama's context length is cut with no error.
+  See [Local models with Ollama](../../README.md#local-models-with-ollama) in the repository
+  README for the GPU options and the context length.

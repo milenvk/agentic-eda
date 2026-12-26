@@ -212,7 +212,9 @@ docker compose -f chapters/ch02/compose.tests.yaml down
 
 On Linux, the host's address on the Docker bridge (often `172.17.0.1`) takes the place of
 `host.docker.internal`. Without `-e LLM_REASONING_EFFORT=none` the local model reasons as it
-does by default. For a provider's model, `PLANNER_MODEL` names its route and its key is
+does by default. The command measures the default of 60 rows, and at 60 the longest ranking
+requests pass a context length of 32768, so Ollama cuts them with no error;
+`-e PLANNER_RANK_ROWS=20` measures the setting of the Ollama blocks of `.env.example`. For a provider's model, `PLANNER_MODEL` names its route and its key is
 passed the same way, such as `-e ANTHROPIC_API_KEY` with the key exported in the shell; a
 counted run names its commit and a cap, as in `--set all --runs 3 --commit <the commit
 measured> --cap 0.50` (the 129 runs cost about 0.34 USD on Claude Haiku 5.5).
