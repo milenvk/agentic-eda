@@ -434,9 +434,13 @@ def test_a_window_counts_its_days_by_the_fragment_of_one_day_or_of_many():
 
     lines = code_text(shown.parts("new_trip", a_new_trip(windows))).splitlines()
 
-    assert said("shown.journey_window", journey=1, days_before=days(1),
+    first, second = (
+        {"origin": each["origin"], "destination": each["destination"]}
+        for each in windows["journeys"][:2]
+    )
+    assert said("shown.journey_window", journey=1, **first, days_before=days(1),
                 days_after=days(0)) in lines  # fmt: skip
-    assert said("shown.journey_window", journey=2, days_before=days(2),
+    assert said("shown.journey_window", journey=2, **second, days_before=days(2),
                 days_after=days(1)) in lines  # fmt: skip
     assert said("shown.check_out_window", days_before=days(1), days_after=days(3)) in lines
 

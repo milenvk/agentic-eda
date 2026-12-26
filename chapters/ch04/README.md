@@ -347,9 +347,9 @@ Observe in the watch terminal, after the request as in Act 1:
    wrote them, and `written_by` names her party (`The customer's words, written by Anna: ...`).
 2. The request holds David's flights with a window of one day each way on his journey to
    Lisbon, shown in the record of what was sent under his item, `For party 2: item 2`, as
-   `Journey 1 may leave up to 1 day earlier and up to 1 day later`. The Booking agent asks the
-   Planner for the stay over the range of check-in days allowed by the window, and the
-   proposal may hold an option flying David on another day of his window, the stay checking
+   `Journey 1, LON to LIS, may leave up to 1 day earlier and up to 1 day later`. The Booking
+   agent asks the Planner for the stay over the range of check-in days allowed by the window, and
+   the proposal may hold an option flying David on another day of his window, the stay checking
    in with the earliest first night of its parties.
 3. The message of the new trip lists the wishes as read. On a careful reading, the view of the
    river is asked by both on the stay, and the aisle seat by Anna on her own flights. In one run

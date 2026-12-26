@@ -254,6 +254,7 @@ def item(part: dict, kind: str, filled: set[int], writing: Told) -> None:
             before, after = journey["days_before"], journey["days_after"]
             if before or after:
                 writing.line(said("shown.journey_window", journey=place,
+                                  origin=journey["origin"], destination=journey["destination"],
                                   days_before=days_words(before),
                                   days_after=days_words(after)))  # fmt: skip
         return

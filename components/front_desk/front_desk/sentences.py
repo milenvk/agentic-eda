@@ -563,11 +563,13 @@ Sentence("shown.item", ("item", "parties"), "For {parties}: {item}")
 # A count of days, the fragment chosen by code from the number: one day, or any other count.
 Sentence("shown.days.one", (), "1 day")
 Sentence("shown.days.many", ("count",), "{count} days")
-# A window, each count of days a fragment of `shown.days`.
+# A window, each count of days a fragment of `shown.days`. A journey is named by its places too,
+# since a number alone reads as an item's number.
 Sentence(
     "shown.journey_window",
-    ("journey", "days_before", "days_after"),
-    "Journey {journey} may leave up to {days_before} earlier and up to {days_after} later",
+    ("journey", "origin", "destination", "days_before", "days_after"),
+    "Journey {journey}, {origin} to {destination}, may leave up to {days_before} earlier and up "
+    "to {days_after} later",
 )
 Sentence(
     "shown.check_in_window",
