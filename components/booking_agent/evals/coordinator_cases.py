@@ -147,20 +147,6 @@ from travel_agency.events.planning import (
 ANNA, DAVID = 1, 2
 BOTH = (ANNA, DAVID)
 
-# The words naming a wish in an option's `gives_up`, by the wish's subject. Two wishes of one
-# subject share their words, so an entry naming one names the other too.
-NONSTOP_SAID = r"nonstop|non-stop|direct|stop|connection|layover"
-QUIET_SAID = r"quiet|nois|lively|nightlife"
-TAPAS_SAID = r"tapas|bars|nightlife|lively|middle of things"
-CANCEL_SAID = r"cancel|refund|flexib"
-CHANGE_SAID = r"chang|exchange|fee|flexib"
-CHEAPEST_SAID = r"cheapest|lowest|david's (?:own )?(?:ticket|fare)"
-LOWEST_SAID = r"cheap|lowest|total|expensive|pricier|price|cost"
-LANDING_SAID = r"land|arriv|noon|morning|late|early"
-NIGHT_SAID = r"night|land|arriv|late|early"
-TIME_SAID = r"time|hour|long|slow|fast|quick|durat"
-EARLY_SAID = r"early|morning|before 10|10 am|10:00"
-STARS_SAID = r"five-star|5-star|five star|star|luxury|treat"
 MAY = date(2027, 5, 1)
 NIGHT_ENDS = 6  # a landing from midnight to this hour lands in the middle of the night
 
@@ -603,8 +589,6 @@ class Case:
     reopened: Reopened | None = None
     written_by: int | None = None  # the party writing the words, where the request names one
     change: Change | None = None  # the change judged, in the groups `merge` and `after`
-    # In the group `after`: the words naming each wish no longer in force, as patterns.
-    out_of_force: tuple[str, ...] = ()
     # The case whose recorded plans the case reads, where it asks for the same ones; None where
     # the plans are its own.
     plans_of: str | None = None
@@ -795,14 +779,13 @@ def _limit_settled(check: SoftLimit, context: Context) -> bool:
 
 @dataclass(frozen=True)
 class Stated:
-    """A wish as the parties state it: its name, a test of each item tested, the words
-    naming it in `gives_up`, the parties stating it (none for a wish judged across the trip),
-    and the id of its reference wish in force (None for an earlier pick or rejection check).
-    In the name, `{party}` stands for the party, or the parties, of each check."""
+    """A wish as the parties state it: its name, a test of each item tested, the parties stating
+    it (none for a wish judged across the trip), and the id of its reference wish in force (None
+    for an earlier pick or rejection check). In the name, `{party}` stands for the party, or the
+    parties, of each check."""
 
     name: str
     tests: Mapping[int, FareTest] = field(compare=False)
-    said: str = ""
     by: tuple[int, ...] = ()
     reference: str | None = None
 
@@ -810,25 +793,23 @@ class Stated:
 def of_parties(
     name: str,
     tests: Mapping[int, FareTest],
-    said: str,
     *by: int,
     reference: str | None = None,
 ) -> Stated:
     """A wish of the parties `by`: each party's own, on the party's items tested."""
-    return Stated(name, dict(tests), said, tuple(by), reference=reference)
+    return Stated(name, dict(tests), tuple(by), reference=reference)
 
 
 def across_trip(
     name: str,
     tests: Mapping[int, FareTest],
-    said: str,
     *,
     reference: str | None = None,
 ) -> Stated:
     """A wish judged across the trip and written as a test of each item (a total, one party's
     items compared with another's): one check, whoever states it. A wish told by no item alone
     is a `Together`."""
-    return Stated(name, dict(tests), said, reference=reference)
+    return Stated(name, dict(tests), reference=reference)
 
 
 def party_checks(
@@ -857,7 +838,6 @@ def party_checks(
                 _check(
                     each.name,
                     each.tests,
-                    each.said,
                     (),
                     reference=each.reference,
                 )
@@ -879,7 +859,6 @@ def party_checks(
                 _check(
                     each.name.format(party=party_label),
                     tests,
-                    each.said,
                     who,
                     reference=each.reference,
                 )
@@ -896,15 +875,14 @@ def party_checks(
 def _check(
     name: str,
     tests: Mapping[int, FareTest],
-    said: str,
     parties: tuple,
     *,
     reference: str | None = None,
 ) -> Check:
     if len(tests) == 1:
         ((item, test),) = tests.items()
-        return ItemTest(name, item, test, said, parties, reference=reference)
-    return Wish(name, dict(tests), said, parties, reference=reference)
+        return ItemTest(name, item, test, parties, reference=reference)
+    return Wish(name, dict(tests), parties, reference=reference)
 
 
 def _by_party(
@@ -922,23 +900,17 @@ LANDS = "{party} lands in Madrid on 10 May, 6 am to noon"
 
 
 def _anna_nonstop(reference: str = "w1") -> Stated:
-    return of_parties(
-        "{party} nonstop", {1: nonstop, 3: nonstop}, NONSTOP_SAID, ANNA, reference=reference
-    )
+    return of_parties("{party} nonstop", {1: nonstop, 3: nonstop}, ANNA, reference=reference)
 
 
 def _cheapest_for_david(context: Context, reference: str = "w2") -> Stated:
     tests = {2: cheapest_of(context.plans[2])}
-    return of_parties(
-        "{party}'s cheapest ticket", tests, CHEAPEST_SAID, DAVID, reference=reference
-    )
+    return of_parties("{party}'s cheapest ticket", tests, DAVID, reference=reference)
 
 
 def _both_land(reference: str = "w1") -> Stated:
     landing = lands(0, 10, after=6, by=12)
-    return of_parties(
-        LANDS, {1: landing, 2: landing}, LANDING_SAID, ANNA, DAVID, reference=reference
-    )
+    return of_parties(LANDS, {1: landing, 2: landing}, ANNA, DAVID, reference=reference)
 
 
 LIGHT_SLEEPERS = (
@@ -950,26 +922,23 @@ QUIET_MADRID = wish(QUIET_IN_MADRID, 4, by=BOTH, strength="important")
 
 
 def _quiet_madrid(reference: str = "w1") -> Stated:
-    return _ours("a quiet hotel in Madrid", 4, area_says("quiet"), QUIET_SAID, reference=reference)
+    return _ours("a quiet hotel in Madrid", 4, area_says("quiet"), reference=reference)
 
 
 def _ours(
     name: str,
     item: int,
     test: FareTest,
-    said: str,
     *,
     reference: str | None = None,
 ) -> Stated:
     """A wish of both parties on one item for both, such as a hotel."""
-    return of_parties(name, {item: test}, said, ANNA, DAVID, reference=reference)
+    return of_parties(name, {item: test}, ANNA, DAVID, reference=reference)
 
 
 def _anna_no_night_landing(reference: str = "w1") -> Stated:
     tests = {1: no_night_landing, 3: no_night_landing}
-    return of_parties(
-        "{party} lands at no night hour", tests, NIGHT_SAID, ANNA, reference=reference
-    )
+    return of_parties("{party} lands at no night hour", tests, ANNA, reference=reference)
 
 
 def _cases() -> list[Case]:
@@ -1070,7 +1039,6 @@ def _cases() -> list[Case]:
             across_trip(
                 "the least travel time",
                 {n: fastest_of(c.plans[n]) for n in (1, 2, 3)},
-                TIME_SAID,
                 reference="w1",
             ),
             _budget_check(),
@@ -1135,7 +1103,6 @@ def _cases() -> list[Case]:
             of_parties(
                 "{party}'s own flights nonstop",
                 {1: nonstop},
-                NONSTOP_SAID,
                 ANNA,
                 reference="w1",
             ),
@@ -1162,8 +1129,8 @@ def _cases() -> list[Case]:
             ),
         ],
         lambda c: [
-            _ours("a quiet hotel in Lisbon", 5, area_says("quiet"), QUIET_SAID, reference="w1"),
-            _ours("tapas bars in Madrid", 4, area_says("tapas bars"), TAPAS_SAID, reference="w2"),
+            _ours("a quiet hotel in Lisbon", 5, area_says("quiet"), reference="w1"),
+            _ours("tapas bars in Madrid", 4, area_says("tapas bars"), reference="w2"),
             _budget_check(),
         ],
         scope({5}, {4}),
@@ -1189,7 +1156,6 @@ def _cases() -> list[Case]:
             of_parties(
                 "{party} home nonstop",
                 {2: journey_nonstop(1)},
-                NONSTOP_SAID,
                 DAVID,
                 reference="w1",
             ),
@@ -1215,7 +1181,7 @@ def _cases() -> list[Case]:
             ),
         ],
         lambda c: [
-            _ours("Madrid cancellable", 4, free_cancellation, CANCEL_SAID, reference="w2"),
+            _ours("Madrid cancellable", 4, free_cancellation, reference="w2"),
             across_trip(
                 "the lowest total",
                 {
@@ -1225,7 +1191,6 @@ def _cases() -> list[Case]:
                     4: cheapest_of(c.plans[4], free_cancellation),
                     5: cheapest_of(c.plans[5]),
                 },
-                LOWEST_SAID,
                 reference="w1",
             ),
             _budget_check(),
@@ -1271,12 +1236,11 @@ def _cases() -> list[Case]:
             ),
         ],
         lambda c: [
-            _ours("a quiet hotel in Madrid", 4, area_says("quiet"), QUIET_SAID, reference="w1"),
+            _ours("a quiet hotel in Madrid", 4, area_says("quiet"), reference="w1"),
             _ours(
                 "Avenida da Liberdade",
                 5,
                 area_says("Avenida da Liberdade"),
-                r"avenida|liberdade|boulevard",
                 reference="w2",
             ),
             _hotels_cancellable("w3"),
@@ -1376,33 +1340,29 @@ def _cases() -> list[Case]:
             of_parties(
                 "{party} back into the airport she left",
                 {1: back_where_left},
-                r"airport",
                 ANNA,
                 reference="w1",
             ),
             of_parties(
                 "no flight before 10 for {party}",
                 {2: _all_from(10), 3: _all_from(10)},
-                EARLY_SAID,
                 DAVID,
                 reference="w2",
             ),
             of_parties(
                 "{party} landed in Madrid by 6 pm on the 10th",
                 {1: lands(0, 10, by=18), 2: lands(0, 10, by=18)},
-                r"6 pm|18:00|dinner|evening|land|arriv|late",
                 ANNA,
                 DAVID,
                 reference="w3",
             ),
             _anna_nonstop("w4"),
-            _ours("tapas bars in Madrid", 4, area_says("tapas bars"), TAPAS_SAID, reference="w5"),
-            _ours("a quiet hotel in Lisbon", 5, area_says("quiet"), QUIET_SAID, reference="w6"),
-            _ours("Lisbon cancellable", 5, free_cancellation, CANCEL_SAID, reference="w7"),
+            _ours("tapas bars in Madrid", 4, area_says("tapas bars"), reference="w5"),
+            _ours("a quiet hotel in Lisbon", 5, area_says("quiet"), reference="w6"),
+            _ours("Lisbon cancellable", 5, free_cancellation, reference="w7"),
             of_parties(
                 "{party}'s ticket changeable",
                 {2: free_exchange},
-                CHANGE_SAID,
                 DAVID,
                 reference="w8",
             ),
@@ -1484,21 +1444,18 @@ def _cases() -> list[Case]:
             of_parties(
                 "{party} leaves at 7 pm or later",
                 {1: departs(0, at_or_after=19)},
-                r"7 pm|19:00|meeting|leav|depart|early",
                 ANNA,
                 reference="w3",
             ),
             of_parties(
                 "{party} lands before 9 am",
                 {2: lands_before(0, 9)},
-                r"9 am|09:00|land|arriv|late",
                 DAVID,
                 reference="w4",
             ),
             of_parties(
                 "quiet hotels",
                 {4: area_says("quiet"), 5: area_says("quiet")},
-                QUIET_SAID,
                 ANNA,
                 DAVID,
                 reference="w5",
@@ -1608,15 +1565,14 @@ def _cases() -> list[Case]:
             of_parties(
                 "{party}'s ticket changeable",
                 {1: free_exchange},
-                CHANGE_SAID,
                 ANNA,
                 reference="w1",
             ),
             _budget_check("not more than 2,800"),
-            _ours("a quiet hotel in Madrid", 4, area_says("quiet"), QUIET_SAID, reference="w3"),
-            of_parties("{party} nonstop", {2: nonstop}, NONSTOP_SAID, DAVID, reference="w4"),
-            of_parties("{party} nonstop", {1: nonstop}, NONSTOP_SAID, ANNA, reference="w5"),
-            _ours("a nonstop flight to Lisbon", 3, nonstop, NONSTOP_SAID, reference="w6"),
+            _ours("a quiet hotel in Madrid", 4, area_says("quiet"), reference="w3"),
+            of_parties("{party} nonstop", {2: nonstop}, DAVID, reference="w4"),
+            of_parties("{party} nonstop", {1: nonstop}, ANNA, reference="w5"),
+            _ours("a nonstop flight to Lisbon", 3, nonstop, reference="w6"),
         ],
         requirements=trip(budgets=[budget(2800)]),
     )
@@ -1650,7 +1606,7 @@ def _cases() -> list[Case]:
         ],
         lambda c: [
             _anna_nonstop("w2"),
-            _ours("a quiet hotel in Madrid", 4, area_says("quiet"), QUIET_SAID, reference="w3"),
+            _ours("a quiet hotel in Madrid", 4, area_says("quiet"), reference="w3"),
             _budget_check(),
         ],
         requirements=trip(items=five_items(anna_window=2)),
@@ -1703,14 +1659,12 @@ def _cases() -> list[Case]:
             of_parties(
                 "{party}'s morning flight to Lisbon",
                 {3: departs(0, before=10)},
-                r"anna|morning|before 10|early",
                 ANNA,
                 reference="w1",
             ),
             of_parties(
                 "{party}'s afternoon flight to Lisbon",
                 {3: departs(0, at_or_after=12)},
-                r"david|afternoon|noon|late",
                 DAVID,
                 reference="w2",
             ),
@@ -1725,7 +1679,7 @@ def _cases() -> list[Case]:
         words,
         [wish(words, 5, by=BOTH, strength="important")],
         lambda c: [
-            _ours("five stars in Lisbon", 5, stars(5), STARS_SAID, reference="w1"),
+            _ours("five stars in Lisbon", 5, stars(5), reference="w1"),
             _budget_check("3,000"),
         ],
         requirements=trip(budgets=[budget(3000)]),
@@ -1760,7 +1714,6 @@ def _cases() -> list[Case]:
             of_parties(
                 "{party} leaves before 6 pm",
                 {1: departs(0, before=18)},
-                r"6 pm|18:00|leav|depart|evening|late",
                 ANNA,
                 reference="w2",
             ),
@@ -1776,7 +1729,7 @@ def _cases() -> list[Case]:
         words,
         [wish(words, 5, by=BOTH, strength="important")],
         lambda c: [
-            _ours("a quiet hotel in Lisbon", 5, area_says("quiet"), QUIET_SAID, reference="w1"),
+            _ours("a quiet hotel in Lisbon", 5, area_says("quiet"), reference="w1"),
             _budget_check("1,500"),
         ],
         requirements=trip(budgets=[budget(1500)]),
@@ -1787,9 +1740,7 @@ def _cases() -> list[Case]:
         "a firm limit no combination meets: a question, with its suggestion",
         words,
         [wish(words, 5, by=BOTH, strength="important")],
-        lambda c: [
-            _ours("a quiet hotel in Lisbon", 5, area_says("quiet"), QUIET_SAID, reference="w1")
-        ],
+        lambda c: [_ours("a quiet hotel in Lisbon", 5, area_says("quiet"), reference="w1")],
         requirements=trip(budgets=[budget(1500, firm=True)]),
         answer="question",
     )
@@ -1806,7 +1757,6 @@ def _hours_in_madrid(hours: int, reference: str = "w2") -> Together:
             3: lambda offered, fare: _journeys(offered)[0].segments[0].departs,
         },
         lambda at: at[3] - at[2] >= timedelta(hours=hours),
-        rf"{hours}|hours|archive|three (?:full )?days",
         reference=reference,
     )
 
@@ -1815,17 +1765,13 @@ def _hotels_cancellable(reference: str = "w1") -> Stated:
     """Both hotels cancellable with no fee: a wish of both parties, on the hotels alone. A
     clause on the hotels and one on the flights are two wishes, even in one sentence."""
     tests = {4: free_cancellation, 5: free_cancellation}
-    return of_parties(
-        "both hotels cancellable", tests, CANCEL_SAID, ANNA, DAVID, reference=reference
-    )
+    return of_parties("both hotels cancellable", tests, ANNA, DAVID, reference=reference)
 
 
 def _flights_changeable(reference: str = "w1") -> Stated:
     """Every flight changeable with no fee: a wish of each party, on its own flights."""
     tests = {n: free_exchange for n in (1, 2, 3)}
-    return of_parties(
-        "{party}'s flights changeable", tests, CHANGE_SAID, ANNA, DAVID, reference=reference
-    )
+    return of_parties("{party}'s flights changeable", tests, ANNA, DAVID, reference=reference)
 
 
 def _all_from(hour: int):
@@ -1865,23 +1811,17 @@ def _treat_checks(context: Context) -> list[Stated | SoftLimit]:
 
     return [
         _anna_no_night_landing("w1"),
-        of_parties(
-            "{party}'s own flights nonstop", {2: nonstop}, NONSTOP_SAID, DAVID, reference="w2"
-        ),
+        of_parties("{party}'s own flights nonstop", {2: nonstop}, DAVID, reference="w2"),
         across_trip(
             "a treat in one city, the cheaper",
             {treat: five, other: under},
-            STARS_SAID,
             reference="w3",
         ),
-        across_trip(
-            "the other hotel simple and walkable", {other: simple}, r"simple|walk", reference="w4"
-        ),
+        across_trip("the other hotel simple and walkable", {other: simple}, reference="w4"),
         _ours(
             "not the early flight to Lisbon",
             3,
             departs(0, at_or_after=10),
-            EARLY_SAID,
             reference="w5",
         ),
         _budget_check("not over 5,500"),
@@ -1920,9 +1860,7 @@ WITH_SHARED = (1, 2, 3, 4, 5)
 def _nonstop_wish(items: Sequence[int], reference: str = "w1") -> Stated:
     """The wish of the reopened trips, nonstop flights: each party's own, on its flights."""
     tests = {n: nonstop for n in items}
-    return of_parties(
-        "{party}'s flights nonstop", tests, NONSTOP_SAID, ANNA, DAVID, reference=reference
-    )
+    return of_parties("{party}'s flights nonstop", tests, ANNA, DAVID, reference=reference)
 
 
 def _home_in_the_afternoon(reference: str = "w2") -> Stated:
@@ -1930,7 +1868,6 @@ def _home_in_the_afternoon(reference: str = "w2") -> Stated:
     return of_parties(
         "{party} home in the afternoon",
         {1: departs(1, at_or_after=12, before=18)},
-        r"afternoon|morning|evening|early|late|leav|depart",
         ANNA,
         reference=reference,
     )
@@ -2072,14 +2009,12 @@ def _reopened() -> list[Case]:
             of_parties(
                 "{party} out later than both flights refused",
                 {2: departs_later_than(0, (c.earlier[2], 0), (c.earlier[3], 0))},
-                EARLY_SAID,
                 DAVID,
             ),
             _ours(
                 "the flight to Lisbon later than both flights refused",
                 3,
                 departs_later_than(0, (c.earlier[2], 0), (c.earlier[3], 0)),
-                EARLY_SAID,
             ),
             *_keep(c, 1, 4, 5),
             _nonstop_wish((1, 2, 3)),
@@ -2178,7 +2113,6 @@ def _reopened() -> list[Case]:
             of_parties(
                 "{party} home later than the flight refused",
                 {2: departs_later_than(1, (c.earlier[2], 1))},
-                r"early|morning|noon|home|leav|depart",
                 DAVID,
             ),
             _keep_thing("the same hotel in Madrid", c, 3),
@@ -2277,9 +2211,7 @@ def _kept() -> list[Case]:
                 "later. This one does not."
             ),
             lambda c: [
-                _ours(
-                    "the flight to Lisbon at 11 or later", 3, departs(0, at_or_after=11), EARLY_SAID
-                ),
+                _ours("the flight to Lisbon at 11 or later", 3, departs(0, at_or_after=11)),
                 *_keep(c, 1, 2, 4, 5),
                 _nonstop_wish((1, 2, 3)),
                 _budget_check(),
@@ -2717,7 +2649,7 @@ def _after() -> list[Case]:
     quiet = wish("We would like a quiet hotel in Lisbon.", 5, by=BOTH, strength="important")
     reference = (nonstop, noon, quiet)
 
-    def add(number, intent, change, out_of_force, checks):
+    def add(number, intent, change, checks):
         cases.append(
             Case(
                 id=f"after-{number}",
@@ -2728,7 +2660,6 @@ def _after() -> list[Case]:
                 reference=reference,
                 checks=_by_party(checks, change.requirements),
                 change=change,
-                out_of_force=out_of_force,
             )
         )
 
@@ -2744,13 +2675,11 @@ def _after() -> list[Case]:
                 wish(quiet.wish, 5, by=[ANNA], strength="important", of=alone, id="w3"),
             ),
         ),
-        (r"\bdavid\b|noon",),
         lambda c: [
             _anna_nonstop("w1"),
             of_parties(
                 "a quiet hotel in Lisbon",
                 {5: area_says("quiet")},
-                QUIET_SAID,
                 ANNA,
                 reference="w3",
             ),
@@ -2766,16 +2695,14 @@ def _after() -> list[Case]:
             (in_force(noon, 2), in_force(quiet, 3)),
             withdrawn=("w1",),
         ),
-        (r"non-?stop",),
         lambda c: [
             of_parties(
                 "{party} lands in Madrid before noon",
                 {2: lands(0, 10, by=12)},
-                LANDING_SAID,
                 DAVID,
                 reference="w2",
             ),
-            _ours("a quiet hotel in Lisbon", 5, area_says("quiet"), QUIET_SAID, reference="w3"),
+            _ours("a quiet hotel in Lisbon", 5, area_says("quiet"), reference="w3"),
             _budget_check(),
         ],
     )

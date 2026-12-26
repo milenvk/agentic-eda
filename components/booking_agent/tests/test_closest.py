@@ -210,7 +210,7 @@ def test_the_flights_and_the_hotel_kept_come_before_the_terms_and_no_total_count
 def test_a_wish_against_a_pick_comes_before_every_pick_kept():
     plans = small_plans()
     refused = plans[1][0].offered
-    against = ItemTest("another flight", 1, lambda offered, fare: offered != refused, "flight")
+    against = ItemTest("another flight", 1, lambda offered, fare: offered != refused)
     best = closest(SMALL, plans, [against, BUDGET], earlier_of(plans), moved=False)
     assert best == Closeness(2, 1, 0, 2) == small((1, 1, 0), (2, 0, 0), checks=[against, BUDGET])
 
@@ -223,7 +223,7 @@ def test_a_kept_pick_is_no_wish():
     hotel = plans[2][0]
     plans[2][0] = hotel.model_copy(update={"fares": hotel.fares[1:]})
     same = same_thing((hotel.offered, hotel.fares[0]))
-    kept, wished = Keep("the same hotel", 2, same), ItemTest("the same hotel", 2, same, "hotel")
+    kept, wished = Keep("the same hotel", 2, same), ItemTest("the same hotel", 2, same)
     flight_kept = (1, 0, 0), (2, 1, 0)
     best = closest(SMALL, plans, [kept, BUDGET], earlier_of(plans), moved=False)
     assert best == Closeness(1, 1, 0, 2) == small(*flight_kept, checks=[kept, BUDGET], plans=plans)
@@ -279,7 +279,7 @@ def test_a_journey_replaced_for_what_was_said_leaves_the_other_kept():
     home_alone = home_on(approved, "999")
     both = numbered(home_on(flown(OUT, [300]), "999"), "888")
     another_home = lambda offered, fare: offered.journeys[1].segments[0].number != "402"
-    refused = ItemTest("another flight home", 1, another_home, "home")
+    refused = ItemTest("another flight home", 1, another_home)
     plans = [approved, both, home_alone]
     assert of_return(home_alone, plans, [refused]) == (Closeness(1, 1, 0, 1), True)
     assert of_return(both, plans, [refused]) == (Closeness(1, 0, 0, 1), False)
@@ -315,7 +315,7 @@ KEPT, SWITCHED = [(1, 0, 0), (2, 0, 0)], [(1, 0, 0), (2, 1, 0)]
 def quiet(*settled: int) -> ItemTest:
     """A wish on the hotel, failed by the one approved and met by the Baixa."""
     in_baixa = lambda offered, fare: offered.hotel == "Baixa"
-    return ItemTest("quiet", 2, in_baixa, "quiet", settled=frozenset(settled))
+    return ItemTest("quiet", 2, in_baixa, settled=frozenset(settled))
 
 
 def measures(requirements, checks, plans=None):
@@ -377,7 +377,7 @@ def test_a_soft_limit_passed_by_the_option_approved_counts_against_it_unless_set
 def test_a_wish_over_two_items_is_settled_for_the_item_whose_pick_failed_it_alone():
     approved = small_plans()[1][0].offered
     tests = {1: lambda offered, fare: offered == approved, 2: quiet().test}
-    both = Wish("both", tests, "both", settled=frozenset({1, 2}))
+    both = Wish("both", tests, settled=frozenset({1, 2}))
     best, of = measures(ROOMY, [both])
     assert best == Closeness(1, 2, 0, 2) == of(KEPT)
     assert of([(1, 1, 0), (2, 0, 0)]) == Closeness(0, 1, 0, 2)  # the flight met the wish until now
@@ -386,9 +386,7 @@ def test_a_wish_over_two_items_is_settled_for_the_item_whose_pick_failed_it_alon
 def test_a_wish_judged_on_items_together_is_settled_while_all_their_picks_are_kept():
     def dear(settled):
         facts = {n: lambda offered, fare: fare.total.amount for n in (1, 2)}
-        return Together(
-            "650 at the most", facts, lambda f: sum(f.values()) <= 650, "x", settled=settled
-        )
+        return Together("650 at the most", facts, lambda f: sum(f.values()) <= 650, settled=settled)
 
     best, of = measures(ROOMY, [dear(frozenset({1, 2}))])
     assert best == Closeness(1, 2, 0, 2) == of(KEPT)

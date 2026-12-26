@@ -178,7 +178,7 @@ Front Desk states the parties in party terms, and passes the customer's words ab
 as said.
 
 A wish not met by an option of a fixture is written once, as the wish and the parties it is not
-met for (`NotMet`), and `given_up` writes it in the shape declared by the contract's
+met for (`NotMet`), and `given_up` writes it as an entry of the contract's
 `TripItinerary.gives_up`. In D9 one wish is asked by two parties, and each of the three options
 gives it up for other parties: for both, for Anna alone, for David alone. The customer names the
 option by who gets the wish, and nothing else in the proposal says it, so the right choice is

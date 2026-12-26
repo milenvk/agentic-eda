@@ -80,7 +80,7 @@ from collections.abc import Collection, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
-from typing import Annotated, Any, Literal, get_args
+from typing import Annotated, Literal
 
 from change_calls import Change, added, change_call, rooms_of, words_call
 from change_calls import removed as removed_part
@@ -90,8 +90,10 @@ from travel_agency.events.booking import (
     Budget,
     Child,
     Everything,
+    GivenUp,
     Items,
     Kinds,
+    NamedParty,
     Participation,
     Party,
     Pick,
@@ -1162,7 +1164,7 @@ def stay_pick(
 @dataclass(frozen=True)
 class NotMet:
     """A wish not met by an option, with the parties it is not met for: every party asking it,
-    or fewer. A case states it once, and `given_up` writes it as the contract declares it."""
+    or fewer. A case states it so, and `given_up` writes it as an entry of the contract."""
 
     wish: Wish
     parties: tuple[Party, ...]
@@ -1174,29 +1176,14 @@ class NotMet:
         if not set(numbers) <= set(self.wish.asked_by):
             raise ValueError(f"wish {self.wish.id} is asked by {self.wish.asked_by}, not {numbers}")
 
-    @property
-    def words(self) -> str:
-        """The wish in its own words, naming the parties where they are not all those asking."""
-        if {each.party for each in self.parties} == set(self.wish.asked_by):
-            return self.wish.words
-        return f"{self.wish.words}, for {' and '.join(each.name for each in self.parties)}"
 
-
-def given_up(itinerary: type[BaseModel], missed: Sequence[NotMet]) -> list[Any]:
-    """The wishes not met, in the shape declared by the `gives_up` of the contract's option:
-    the words of each, or an entry of each holding the wish and its parties, each with its number
-    and its name. Any other shape is refused."""
-    (declared,) = get_args(itinerary.model_fields["gives_up"].annotation)
-    if declared is str:
-        return [each.words for each in missed]
-    fields = declared.model_fields if hasattr(declared, "model_fields") else {}
-    if set(fields) != {"wish", "parties"}:
-        raise TypeError(f"{itinerary.__name__}.gives_up holds {declared}, no shape written here")
-    (named,) = get_args(fields["parties"].annotation)
+def given_up(missed: Sequence[NotMet]) -> list[GivenUp]:
+    """The wishes not met, each as an entry of the contract's `gives_up`: the wish and its parties,
+    each with its number and its name."""
     return [
-        declared(
+        GivenUp(
             wish=each.wish,
-            parties=[named(party=party.party, name=party.name) for party in each.parties],
+            parties=[NamedParty(party=party.party, name=party.name) for party in each.parties],
         )
         for each in missed
     ]
@@ -1212,7 +1199,7 @@ def option(
         rationale=rationale,
         picks=list(picks),
         total=money(total),
-        gives_up=given_up(TripItinerary, gives_up),
+        gives_up=given_up(gives_up),
         broken_limits=[],
     )
 

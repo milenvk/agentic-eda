@@ -116,17 +116,15 @@ Unit = int | Literal["stay"]
 
 @dataclass(frozen=True)
 class ItemTest:
-    """A test of one item's chosen fare. `said` holds the words naming it in an option's
-    `gives_up`, as a regular expression read with no regard to case; `parties` holds the names
-    of the parties holding the wish, none for a wish judged across the trip; `reference` names
-    its reference wish in force by id, or None for an earlier pick or rejection check; `settled`
-    holds the items with the wish settled by the approval: it was in force when the parties
-    approved the item's pick, and nothing said since raises it again."""
+    """A test of one item's chosen fare. `parties` holds the names of the parties holding the
+    wish, none for a wish judged across the trip; `reference` names its reference wish in force
+    by id, or None for an earlier pick or rejection check; `settled` holds the items with the
+    wish settled by the approval: it was in force when the parties approved the item's pick, and
+    nothing said since raises it again."""
 
     name: str
     item: int
     test: FareTest = field(compare=False)
-    said: str = ""
     parties: tuple[str, ...] = ()
     reference: str | None = None
     settled: frozenset[int] = frozenset()
@@ -144,18 +142,17 @@ class ItemTest:
 class Keep(ItemTest):
     """A pick of the earlier choice kept, on a reopened trip: the fare approved, or, where that
     fare is gone or its days are changed, its flights or its hotel. It is reported apart from the
-    wishes, with no words naming it in `gives_up`, and is no wish in the verdict of the first
-    option (`closest`)."""
+    wishes, named by no entry of `gives_up`, and is no wish in the verdict of the first option
+    (`closest`)."""
 
 
 @dataclass(frozen=True)
 class Wish:
-    """A wish over several items: it holds when each named item's fare passes its test. `said`,
+    """A wish over several items: it holds when each named item's fare passes its test.
     `parties`, `reference` and `settled` are as for `ItemTest`."""
 
     name: str
     tests: Mapping[int, FareTest] = field(compare=False)
-    said: str = ""
     parties: tuple[str, ...] = ()
     reference: str | None = None
     settled: frozenset[int] = frozenset()
@@ -174,7 +171,6 @@ class Together:
     name: str
     facts: Mapping[int, Fact] = field(compare=False)
     holds: Callable[[Mapping[int, Hashable]], bool] = field(compare=False)
-    said: str = ""
     parties: tuple[str, ...] = ()
     reference: str | None = None
     settled: frozenset[int] = frozenset()

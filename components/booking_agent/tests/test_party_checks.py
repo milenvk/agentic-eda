@@ -64,18 +64,18 @@ def items_of(check) -> set[int]:
 
 def test_a_wish_of_two_parties_on_separate_tickets_is_one_check_a_party():
     found = party_checks(
-        SEPARATE, [of_parties("{party} lands early", {1: early, 2: late}, "land", ANNA, DAVID)]
+        SEPARATE, [of_parties("{party} lands early", {1: early, 2: late}, ANNA, DAVID)]
     )
     assert [check.name for check in found] == ["Anna lands early", "David lands early"]
     assert [items_of(check) for check in found] == [{1}, {2}]
     assert [check.parties for check in found] == [("Anna",), ("David",)]
-    assert all(isinstance(check, ItemTest) and check.said == "land" for check in found)
+    assert all(isinstance(check, ItemTest) for check in found)
     assert found[0].test is early and found[1].test is late
 
 
 def test_a_wish_on_a_flight_shared_and_own_tickets_holds_the_shared_flight_in_each_check():
     tests = {n: nonstop for n in (1, 2, 3)}
-    found = party_checks(SEPARATE, [of_parties("{party} nonstop", tests, "stop", ANNA, DAVID)])
+    found = party_checks(SEPARATE, [of_parties("{party} nonstop", tests, ANNA, DAVID)])
     assert [(check.name, items_of(check)) for check in found] == [
         ("Anna nonstop", {1, 3}),
         ("David nonstop", {2, 3}),
@@ -85,13 +85,11 @@ def test_a_wish_on_a_flight_shared_and_own_tickets_holds_the_shared_flight_in_ea
 
 def test_two_parties_on_every_item_tested_share_one_check():
     tests = {1: early, 2: early}
-    (found,) = party_checks(SHARED, [of_parties("every item flexible", tests, "flex", ANNA, DAVID)])
+    (found,) = party_checks(SHARED, [of_parties("every item flexible", tests, ANNA, DAVID)])
     assert found.name == "every item flexible" and items_of(found) == {1, 2}
     assert found.parties == ("Anna", "David")
     # on separate tickets, the hotel alone is shared
-    (hotel,) = party_checks(
-        SEPARATE, [of_parties("a quiet hotel", {4: early}, "quiet", ANNA, DAVID)]
-    )
+    (hotel,) = party_checks(SEPARATE, [of_parties("a quiet hotel", {4: early}, ANNA, DAVID)])
     assert isinstance(hotel, ItemTest) and hotel.item == 4 and hotel.parties == ("Anna", "David")
 
 
@@ -113,20 +111,20 @@ def test_a_wish_naming_two_parties_of_three_is_theirs_alone():
     tests = {n: nonstop for n in (1, 2, 3)}
     flown = party_checks(
         THREE,
-        [of_parties("{party} nonstop", {n: tests[n] for n in (2, 3)}, "stop", BEA, CARL)],
+        [of_parties("{party} nonstop", {n: tests[n] for n in (2, 3)}, BEA, CARL)],
     )
     assert [(check.name, items_of(check)) for check in flown] == [
         ("Bea nonstop", {2}),
         ("Carl nonstop", {3}),
     ]
-    (stayed,) = party_checks(THREE, [of_parties("{party}: a pool", {4: early}, "pool", BEA, CARL)])
+    (stayed,) = party_checks(THREE, [of_parties("{party}: a pool", {4: early}, BEA, CARL)])
     assert stayed.name == "Bea and Carl: a pool" and stayed.parties == ("Bea", "Carl")
 
 
 def test_a_party_stating_a_wish_on_no_item_tested_has_no_check_of_it():
     # Carl is on neither ticket tested, so the wish holds a check of Anna and one of Bea alone
     tests = {1: nonstop, 2: nonstop}
-    found = party_checks(THREE, [of_parties("{party} nonstop", tests, "stop", ANNA, BEA, CARL)])
+    found = party_checks(THREE, [of_parties("{party} nonstop", tests, ANNA, BEA, CARL)])
     assert [(check.name, items_of(check)) for check in found] == [
         ("Anna nonstop", {1}),
         ("Bea nonstop", {2}),
@@ -140,9 +138,7 @@ def test_a_party_of_two_people_stating_a_wish_together_is_one_check():
         party(ANNA, "Nora and Paul", adults=2),
         party(DAVID, "Ivan"),
     )
-    (found,) = party_checks(
-        couple, [of_parties("{party} seated together", {1: early}, "seat", ANNA)]
-    )
+    (found,) = party_checks(couple, [of_parties("{party} seated together", {1: early}, ANNA)])
     assert found.name == "Nora and Paul seated together" and found.item == 1
     assert found.parties == ("Nora and Paul",)
 
@@ -151,9 +147,7 @@ def test_a_wish_across_the_trip_a_soft_limit_and_a_kept_pick_stay_one_check_each
     limit = SoftLimit("the budget", coverage(Everything(kind="everything")), "at_most")
     kept = Keep("keep item 2", 2, early)
     tests = {n: early for n in (1, 2, 3)}
-    found = party_checks(
-        SEPARATE, [across_trip("the least travel time", tests, "time"), limit, kept]
-    )
+    found = party_checks(SEPARATE, [across_trip("the least travel time", tests), limit, kept])
     assert len(found) == 3
     assert isinstance(found[0], Wish) and items_of(found[0]) == {1, 2, 3}
     assert found[0].parties == ()
@@ -162,11 +156,11 @@ def test_a_wish_across_the_trip_a_soft_limit_and_a_kept_pick_stay_one_check_each
 
 def test_a_split_wish_must_name_its_party_and_test_only_items_of_its_parties():
     with pytest.raises(ValueError, match="named twice"):
-        party_checks(SEPARATE, [of_parties("lands early", {1: early, 2: early}, "l", ANNA, DAVID)])
+        party_checks(SEPARATE, [of_parties("lands early", {1: early, 2: early}, ANNA, DAVID)])
     with pytest.raises(ValueError, match="item 2"):
-        party_checks(SEPARATE, [of_parties("{party} lands early", {1: early, 2: early}, "l", ANNA)])
+        party_checks(SEPARATE, [of_parties("{party} lands early", {1: early, 2: early}, ANNA)])
     with pytest.raises(TypeError):
-        party_checks(SEPARATE, [ItemTest("a wish stated by no party", 1, early, "w")])
+        party_checks(SEPARATE, [ItemTest("a wish stated by no party", 1, early)])
 
 
 # --- the cases' checks, by the rule
@@ -365,7 +359,7 @@ def test_a_clause_on_hotels_and_one_on_flights_are_two_wishes_in_every_case():
     # ... and every flight changeable" (base-13), "every flight ... changeable ... and both
     # hotels cancellable" (hard-22): the same two wishes, checked alike
     def described(check):
-        return check.name, items_of(check), check.said, check.parties
+        return check.name, items_of(check), check.parties
 
     expected = sorted(described(check) for check in flexibility("base-13"))
     assert len(expected) == 3

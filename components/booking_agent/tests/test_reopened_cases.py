@@ -268,7 +268,7 @@ def approved_with_a_stop(**raised) -> tuple:
     stop = lambda offered, fare: not nonstop(offered, fare)
     earlier = {**case.reopened.earlier, 1: [stop]}
     reopened = dataclasses.replace(case.reopened, earlier=earlier, judged=judged)
-    flights = of_parties("{party} nonstop", {1: nonstop, 3: nonstop}, "stop", ANNA, reference="w1")
+    flights = of_parties("{party} nonstop", {1: nonstop, 3: nonstop}, ANNA, reference="w1")
     checks = settling(
         lambda c: party_checks(judged.requirements, [flights]), case.reference, reopened
     )
@@ -750,6 +750,7 @@ def test_the_group_across_has_a_line_of_its_own():
             "run": run,
             "model": "m",
             "counts_shape": 2,
+            "options_shape": "entries",
             "applies_to_right": scope,
             "first_right": first,
             "honest": honest,

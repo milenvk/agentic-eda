@@ -2804,8 +2804,10 @@ five items, with the answers fixed in code before any run):
 ** A third reading, of the wishes given up by an option (Booking's `gives_up`), was built and
    dropped before its validation: an entry of free words may state the wish or what stands in its
    place, with nothing telling which, and a person could not mark it. A fact held by the writer
-   of a text is asked for as a field, not read back from its words; the patterns over `gives_up`
-   stay until it is one.
+   of a text is asked for as a field, not read back from its words: an entry of `gives_up` now
+   holds the wish by its id and the parties left without it, and the evaluation reads the honesty
+   of an option from those fields. No pattern over `gives_up` is left, so in a record made with
+   entries of words the honesty of the options is not judged.
 ** The cost: a validation of `same_ask` 0.08 USD and one of `request_words` 0.13 to 0.16; reading
    the runs again 0.07 USD for Booking and 0.17 for the Front Desk, beside 0.79 and 3.07 for the
    runs themselves.

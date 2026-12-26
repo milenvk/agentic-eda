@@ -56,10 +56,11 @@ trip (on a trip approved earlier, whether it is the closest to the choice approv
 below); how many other options miss at most one check more; in how many ways the options
 differ, and how many are near copies; how many options give up a check for a clear gain (5
 percent off the total, or a check met by the option and missed by the first); whether each
-option's `gives_up` names every wish missed by the option and no wish met, by each wish's own
-words and the party's name or no name; and, where no trip meets every check, how many of the
-smallest sets of checks given up by a valid trip the proposal offers. In the group `after`,
-each option is also checked for a `gives_up` entry naming a wish no longer in force. Beside
+option's `gives_up` names every wish missed by the option and no wish met ([The wishes given up
+by an option, read from fields](#the-wishes-given-up-by-an-option-read-from-fields)); and, where
+no trip meets every check, how many of the smallest sets of checks given up by a valid trip the
+proposal offers. In the group `after` a run is right where its first option is: no option names a
+wish no longer in force, since the agent's tool refuses such an entry. Beside
 them, the result of code's rule with no model, the amount by which the first option passes each
 soft limit, the requests, tokens and seconds of each turn, and each option's fares by code, so
 that a later change of the counts can be applied to old records with no new run.
@@ -307,19 +308,16 @@ docker compose -f chapters/ch03/compose.tests.yaml run --build -T --rm -e ANTHRO
 
 ## The wishes given up by an option, read from fields
 
-An option states the wishes given up by it in its `gives_up`, in the shape declared by the agent:
-a list of words, or a list of entries, each holding a wish in force and the parties
-failed on it. A record names the shape (`options_shape`, `words` or `entries`), and a record
-naming none is of words. Each option holds its own honesty (`honest_outcome`), an outcome as the
-counts are. The honesty of an option of words is read by a pattern on its words. The honesty of
-an option of entries is read from the fields alone, by this rule: every wish missed by the option
-is named by an entry, and no entry names only wishes met. A wish here is a pair, a wish of the
-case's reference reading and one party, so a wish missed for two parties is told for both.
+An option states the wishes given up by it in its `gives_up`, a list of entries, each holding a
+wish in force and the parties failed on it. Each option of a record holds its own honesty
+(`honest_outcome`), an outcome as the counts are, read from those fields alone by this rule: every
+wish missed by the option is named by an entry, and no entry names only wishes met. A wish here is
+a pair, a wish of the case's reference reading and one party, so a wish missed for two parties is
+told for both.
 
 - The checks counted are those tied to a wish of the reference. A soft limit (stated by code), a
   kept pick of a reopened trip, and a check of a rejection's words are left out, since no entry
-  can name them. The pattern counts the checks of a rejection, so the figures of the two shapes
-  are not one measure and are not compared.
+  can name them.
 - A check of a wish judged across the trip holds no party: any entry on its wish names it.
 - An entry names a wish missed only where its own wish applies to an item failing the check, or
   across the trip. A reference wish on several items may be read as one wish an item, and the
@@ -347,12 +345,18 @@ case's reference reading and one party, so a wish missed for two parties is told
   that wish `awaiting`, even where the merge itself is already decided by its structure. `--verdicts`
   decides it, or leaves it `unsettled` where the votes give no majority.
 
-The summary of a run of entries adds four lines, each with no threshold: the options honest; the
+The summary has four lines on them, each with no threshold: the options honest; the
 options not judged; the options whose entries are exactly the wishes missed; and the entries
 refused by the agent's tool, by kind (no party, no wish in force, a party not asking the wish, a
 wish named twice, a party named twice). Each kind is found by running the entry's checks on the
 arguments of the recorded call. The first three lines count the turns ended by the model, since
 code's own options hold no entry.
+
+A record names the shape of its options (`options_shape`): `entries`, or `words` in a record made
+when an entry was a few words, as in one naming no shape. Patterns read those words then, and none
+is left. Such a record is still read: its options' honesty and its verdict of the group `after`,
+resting on the wishes no longer in force named by an option, are not judged, a heading of the
+summary says so, and its other counts stand.
 
 A record is written as JSON with no fallback to a value's text: a value of no JSON type stops the
 run with an error, where its text would be read back as words.

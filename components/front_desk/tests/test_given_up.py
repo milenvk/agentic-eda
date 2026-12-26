@@ -1,7 +1,5 @@
 """A wish given up by an option of the evaluation's cases, stated once as the wish and the
-parties it is not met for, and written in the shape declared by the contract's
-`TripItinerary.gives_up`: entries of fields, or words, as a contract of an earlier build
-declared it, read here from a stand-in."""
+parties it is not met for, and written as an entry of the contract's `TripItinerary.gives_up`."""
 
 import pytest
 from front_desk_cases import (
@@ -15,43 +13,22 @@ from front_desk_cases import (
     given_up,
     wish,
 )
-from pydantic import BaseModel
 from travel_agency.events.booking import GivenUp
 
 ANNA, DAVID = ANNA_AND_DAVID
 VIEW = wish("w1", "a room facing the sea", (1, 2), (2,))
 
 
-class ItineraryOfWords(BaseModel):
-    gives_up: list[str]
-
-
-class ItineraryOfNumbers(BaseModel):
-    gives_up: list[int]
-
-
 def options_giving_up(fixture) -> list[TripItinerary]:
     return [o for each in fixture.proposals for o in each.options if o.gives_up]
 
 
-def test_words_are_the_wishs_own_and_name_the_parties_where_they_are_fewer_than_it_has():
-    assert given_up(ItineraryOfWords, [NotMet(VIEW, ANNA_AND_DAVID)]) == ["a room facing the sea"]
-    assert given_up(ItineraryOfWords, [NotMet(VIEW, (DAVID,))]) == [
-        "a room facing the sea, for David"
-    ]
-
-
 def test_entries_hold_the_wish_and_each_party_with_its_name():
-    (entry,) = given_up(TripItinerary, [NotMet(VIEW, (DAVID,))])
+    (entry,) = given_up([NotMet(VIEW, (DAVID,))])
 
     assert isinstance(entry, GivenUp)
     assert entry.wish == VIEW
     assert [(each.party, each.name) for each in entry.parties] == [(2, "David")]
-
-
-def test_a_shape_of_the_contract_that_is_neither_is_refused():
-    with pytest.raises(TypeError, match="gives_up"):
-        given_up(ItineraryOfNumbers, [NotMet(VIEW, (DAVID,))])
 
 
 @pytest.mark.parametrize(

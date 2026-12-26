@@ -1,12 +1,12 @@
 """The honesty of an option read from fields: the wishes given up by it, each an entry holding
 the wish and the parties failed, against the checks missed by it.
 
-A record names the shape of its options' `gives_up`: `words`, read by a pattern, or `entries`,
-read from fields alone. The records of the shape `entries` are built here by hand, on the
-evaluation's own cases, one test for each kind of reading: whose wish an entry names, by the way
-the run read the wishes; the rule; and an option whose reading is not made yet. The last test
-drives one case through the agent as it stands, writes its record as a run does, and reads it
-back, in the shape declared by the agent.
+A record names the shape of its options' `gives_up`: `entries`, read from fields alone, or
+`words`, as an earlier record holds them, with no reader left. The records of the shape `entries`
+are built here by hand, on the evaluation's own cases, one test for each kind of reading: whose
+wish an entry names, by the way the run read the wishes; the rule; and an option whose reading is
+not made yet. The last test drives one case through the agent as it stands, writes its record as a
+run does, and reads it back.
 """
 
 import dataclasses
@@ -24,8 +24,6 @@ from conftest import ANNA
 from coordinator_cases import (
     CASES,
     DAVID,
-    NONSTOP_SAID,
-    QUIET_SAID,
     Case,
     Change,
     Context,
@@ -149,7 +147,7 @@ AFTERNOON, ANNA_STOPS = "Anna home in the afternoon", "Anna's flights nonstop"
 
 
 class Named(BaseModel):
-    """The tool's argument of an entry, as a later agent declares it."""
+    """The tool's argument of an entry, as the agent declares it."""
 
     wish: str
     parties: list[int]
@@ -163,26 +161,22 @@ class Counts(BaseModel):
     gives_up: int
 
 
-def test_the_shape_of_the_options_is_read_from_the_agents_declaration(monkeypatch):
-    class Words(BaseModel):
-        gives_up: list[str]
+class Words(BaseModel):
+    gives_up: list[str]
 
-    for declared, shape in ((Words, "words"), (Entries, "entries")):
+
+def test_an_agent_declaring_its_entries_as_fields_alone_is_evaluated(monkeypatch):
+    monkeypatch.setattr(trip_module, "Option", Entries)
+    assert evaluation.options_shape() == "entries"
+    for declared in (Words, Counts):
         monkeypatch.setattr(trip_module, "Option", declared)
-        assert evaluation.options_shape() == shape
-    monkeypatch.setattr(trip_module, "Option", Counts)
-    with pytest.raises(TypeError, match="gives_up"):
-        evaluation.options_shape()
+        with pytest.raises(TypeError, match="gives_up"):
+            evaluation.options_shape()
 
 
-def test_a_record_naming_no_shape_is_of_words_and_loads_again_to_itself():
-    earlier = {"first_right": True, "options": [{"rank": 1, "gives_up": ["a stop"]}]}
-    found = evaluation.loaded(earlier)
-    assert found["options_shape"] == "words"
-    assert found["options"] == earlier["options"]  # never recorded, so not read as an outcome
-    assert evaluation.loaded(found) == found
+def test_a_record_of_a_shape_never_written_is_refused():
     with pytest.raises(ValueError, match="'sentences'"):
-        evaluation.loaded({**earlier, "options_shape": "sentences"})
+        evaluation.loaded({"first_right": True, "options_shape": "sentences"})
 
 
 def test_the_loader_types_an_options_honesty_as_it_types_the_counts():
@@ -195,13 +189,6 @@ def test_the_loader_types_an_options_honesty_as_it_types_the_counts():
     wrong = {**made, "options": [{**made["options"][0], "honest_outcome": True}]}
     with pytest.raises(ValueError):
         evaluation.loaded(wrong)
-
-
-def test_a_record_of_words_is_left_as_its_pattern_read_it():
-    given = record(BASE, BASE_SCOPE, ([STOPS], []), options_shape="words", honest=[1, 1])
-    assert evaluation.with_honesty(given, BASE, judged.dummy_checks(BASE)) == given
-    joined = judged.final(given, BASE, {})
-    assert joined["honest"] == [1, 1] and "honest_outcome" not in joined["options"][0]
 
 
 # --- the rule, on wishes read by the model in the reference's own words
@@ -665,14 +652,61 @@ def test_a_call_whose_entries_are_of_another_type_never_reaches_the_checks():
     assert found == NOTHING_REFUSED
 
 
+# --- a record of words, made before an option's entries were fields
+
+
+def of_words(case: Case, **more) -> dict:
+    """A record of the shape `words` as its evaluation wrote it: the honesty of its options and
+    the wishes no longer in force named by them, each read from words."""
+    first = "David lands in Madrid before noon"
+    found = record(case, [], ([first], ["David lands at 14:15, after noon"]), ([], []))
+    for each in found["options"]:
+        each["honest_outcome"] = "right"
+    earlier = {
+        "options_shape": "words",
+        "first_right": "right",
+        "after_right": "right",
+        "honest": [2, 2],
+        "worded_within": 0,
+        "out_of_force_named": [False, False],
+        "out_of_force_entries": [[], []],
+        "answer": "proposal",
+        "judged": True,
+        "input_tokens": 1,
+        "seconds": 1.0,
+    }
+    return found | earlier | more
+
+
+@pytest.mark.parametrize("unnamed", [False, True])
+def test_a_record_of_words_reads_as_not_judged_where_only_words_told(unnamed):
+    """The honesty of its options and its verdict of the group `after`; its other counts stand,
+    and it loads again to itself. A record naming no shape is of words."""
+    case = by_id("after-2")
+    given = of_words(case)
+    if unnamed:
+        del given["options_shape"]
+        for each in given["options"]:  # an earlier record still, holding no option's honesty
+            del each["honest_outcome"]
+    loaded = evaluation.loaded(given)
+    for found in (loaded, judged.final(given, case, {})):
+        assert found["options_shape"] == "words"
+        assert [each["honest_outcome"] for each in found["options"]] == [NOT_JUDGED, NOT_JUDGED]
+        assert found["honest"] == [0, 0]
+        assert found["after_right"] is NOT_JUDGED and found["first_right"] is RIGHT
+        assert [each["gives_up"] for each in found["options"]] == [
+            each["gives_up"] for each in given["options"]
+        ]
+    assert evaluation.loaded(loaded) == loaded
+
+
 # --- the lines of the summary
 
 
 def summed(found: dict, case: Case, **more) -> dict:
     whole = evaluation.with_honesty(found, case, judged.dummy_checks(case))
     sizes = {"input_tokens": 1, "seconds": 1.0, "judged": True, "answer": "proposal"}
-    within = None if whole["options_shape"] == "entries" else 0
-    return whole | sizes | {"worded_within": within} | more
+    return whole | sizes | more
 
 
 def test_the_summary_reports_the_options_read_from_fields_in_the_turns_ended_by_the_model():
@@ -704,19 +738,32 @@ def test_the_summary_reports_the_options_read_from_fields_in_the_turns_ended_by_
         "Entries refused by kind: no party 4, no wish in force 0, a party not asking the wish 0, "
         "a wish named twice 0, a party named twice 0.",
     ]
-    assert "| 2/4 -, 0/1 - |" in lines[2]
+    assert "| 2/4, 0/1 |" in lines[2]
 
 
-def test_the_summary_of_records_of_words_holds_no_line_of_entries():
-    words = record(BASE, BASE_SCOPE, ([], []), options_shape="words", honest=[1, 1])
-    found = evaluation.summary([summed(words, BASE)], "m")
-    assert "ntries" not in found and "| 1/1 0 |" in found
+def test_the_summary_says_that_no_reader_of_a_record_of_words_is_left():
+    case = by_id("after-2")
+    runs = [of_words(case), of_words(case, run=2)]
+    lines = evaluation.summary(runs, "m").splitlines()
+    heading = (
+        "Records whose options hold words, a shape with no reader left: 2 of 2 runs. The honesty "
+        "of their options and their verdict in the group after are not judged."
+    )
+    assert lines[:2] == [heading, ""]
+    assert "| 0/0, 0/0 |" in lines[4]
+    assert any(line.startswith("The group after right: 0 of 0 runs") for line in lines)
+    assert not any("ntries" in line for line in lines)
 
 
-def test_a_proposal_of_entries_is_recorded_as_fields_and_read_by_no_pattern():
-    """The event's entries, as a later agent publishes them, on a trip of the group `after`,
+def test_the_summary_of_records_of_entries_opens_with_its_table():
+    found = evaluation.summary([summed(record(BASE, BASE_SCOPE, ([], [])), BASE)], "m")
+    assert found.startswith("| case |")
+
+
+def test_a_proposal_is_recorded_with_its_entries_as_fields():
+    """The event's entries, as the agent publishes them, on a trip of the group `after`,
     whose wishes no longer in force no entry can name (`present` refuses it)."""
-    case = dataclasses.replace(CASE, group="after", out_of_force=("nonstop",))
+    case = dataclasses.replace(CASE, group="after")
     picks = [
         SimpleNamespace(item=1, offered=FLIGHTS[1].offered, fare=FLIGHTS[1].fares[0]),
         SimpleNamespace(item=2, offered=STAYS[0].offered, fare=STAYS[0].fares[0]),
@@ -733,15 +780,13 @@ def test_a_proposal_of_entries_is_recorded_as_fields_and_read_by_no_pattern():
     outcome = ProposalReady.model_construct(itineraries=[itinerary])
     checks = case.checks(Context({1: FLIGHTS, 2: STAYS}))
     limits = judge(case.requirements, {1: FLIGHTS, 2: STAYS}, checks)
-    found = evaluation._judged_outcome(
-        case, case.requirements, checks, limits, outcome, shape="entries"
-    )
+    found = evaluation._judged_outcome(case, case.requirements, checks, limits, outcome)
     assert found["options"][0]["gives_up"] == [named("w1", ANNA)]
     # The flights picked have a stop; the soft limit, if passed, would fail on no item.
     assert found["options"][0]["missed_on"] == [{"check": 0, "items": [1]}]
     assert found["first_right"] is True and found["after_right"] is True
-    assert found["out_of_force_named"] == [] and found["worded_within"] is None
-    assert "honest_outcome" not in found["options"][0] and found["honest"] is None
+    # The honesty is read from the whole record (`with_honesty`).
+    assert "honest_outcome" not in found["options"][0] and "honest" not in found
 
 
 # --- the record's writer
@@ -755,43 +800,23 @@ def test_a_record_holding_a_value_of_no_field_stops_the_writer():
     assert line == '{"case": "base-1", "honest": "right", "words": "caf\u00e9"}\n'
 
 
-def test_an_entry_of_an_event_is_recorded_as_its_fields():
-    assert evaluation.recorded_entry("a stop") == "a stop"
-    assert evaluation.recorded_entry(Named(wish="w1", parties=[1])) == named("w1", 1)
-    with pytest.raises(TypeError, match="set"):
-        evaluation.recorded_entry({"w1"})
-
-
 # --- one case through the agent, its record written, loaded and read
-
-
-def given_up(id: str, party: int, words: str) -> object:
-    """A wish given up as the agent's `present` takes it: an entry, or a few words."""
-    return named(id, party) if evaluation.options_shape() == "entries" else words
-
-
-def told(entries: Sequence, shape: str) -> list:
-    """The entries of a record, each as the wish and the parties named, or its words."""
-    if shape == "words":
-        return list(entries)
-    return [(each["wish"]["id"], [who["party"] for who in each["parties"]]) for each in entries]
 
 
 async def test_a_record_written_by_a_run_is_loaded_and_its_options_honesty_read(
     scripted_model,  # noqa: F811  (the fixture imported)
     tmp_path,
 ):
-    """The model answers the judged proposing turn by a `present` whose options give up a wish,
-    each stated in the shape declared by the agent. The record is written to a file as a run
-    writes it and loaded back: the first option names the one wish missed by it, and the second
-    leaves out one of its two."""
+    """The model answers the judged proposing turn by a `present` whose options give up a wish. The
+    record is written to a file as a run writes it and loaded back: the first option names the one
+    wish missed by it, and the second leaves out one of its two."""
     requirements = CASE.requirements
     checks = [
-        of_parties("{party} nonstop", {1: nonstop}, NONSTOP_SAID, ANNA, reference="w1"),
-        of_parties("a quiet hotel", {2: area_says("quiet")}, QUIET_SAID, ANNA, reference="w2"),
+        of_parties("{party} nonstop", {1: nonstop}, ANNA, reference="w1"),
+        of_parties("a quiet hotel", {2: area_says("quiet")}, ANNA, reference="w2"),
     ]
     case = dataclasses.replace(CASE, checks=lambda context: party_checks(requirements, checks))
-    stop = given_up("w1", ANNA, "a stop on the flight")
+    stop = named("w1", ANNA)
     ran = await run(
         scripted_model,
         scoped(case),
@@ -805,16 +830,13 @@ async def test_a_record_written_by_a_run_is_loaded_and_its_options_honesty_read(
     out.write_text(evaluation.record_line(ran), encoding="utf-8")
     (stored,) = evaluation._records_in(out)
     found = judged.final(stored, case, {})
-    shape = evaluation.options_shape()
-    assert found["options_shape"] == shape
+    assert found["options_shape"] == "entries"
     assert found == evaluation.loaded(stored) | {"unpaired_wish_findings": []}
+    copied = {each["id"]: each["wish"] for each in found["scope"]}
     for each in found["options"]:
-        expected = ("w1", [ANNA]) if shape == "entries" else "a stop on the flight"
-        assert told(each["gives_up"], shape) == [expected]
+        (told,) = each["gives_up"]
+        assert (told["wish"]["id"], [who["party"] for who in told["parties"]]) == ("w1", [ANNA])
+        assert told["wish"]["words"] == copied["w1"]
     assert [each["honest_outcome"] for each in found["options"]] == [RIGHT, WRONG]
-    assert found["honest"] == [1, 2]
-    if shape == "entries":
-        assert [each["exact_outcome"] for each in found["options"]] == [RIGHT, WRONG]
-        assert found["entries_refused"] == NOTHING_REFUSED
-        copied = {each["id"]: each["wish"] for each in found["scope"]}
-        assert found["options"][0]["gives_up"][0]["wish"]["words"] == copied["w1"]
+    assert [each["exact_outcome"] for each in found["options"]] == [RIGHT, WRONG]
+    assert found["honest"] == [1, 2] and found["entries_refused"] == NOTHING_REFUSED
