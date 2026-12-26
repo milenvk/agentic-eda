@@ -3181,8 +3181,8 @@ five items, with the answers fixed in code before any run):
   a reply. The evaluation gained group S (seven cases by SMS or moving between the two), 112 cases
   in all, and was run whole twice for each text: every message in the chat, group S apart, and then
   every message by SMS, under the same references and thresholds. Three texts were measured, 84bf50f,
-  77c424a and fde4ab9. The text in use differs from the last in two rules, and was measured on the
-  changes of a trip alone (the next entry).
+  77c424a and fde4ab9. The text in use differs from the last in two rules, and was measured whole
+  on its own (the next entry).
 ** *What the first two measurements changed.*
 *** At 84bf50f a reply by SMS was limited to 320 characters. 93% of the replies were within it, and
     4 of 9 replies read one by one left out a question for a needed piece. By SMS the model also
@@ -3295,8 +3295,38 @@ group S.
    With the reason left out it is set in 13 of 14.
 ** *The side effects looked for.* The 47 cases passing a change on, and the case asking which
    of two proposals is meant (D3), twice in the chat and once by SMS: the right action in 144 of 144
-   runs. The whole evaluation was not run again.
-** The cost: about 3.7 USD.
+   runs.
+** *The whole evaluation at 2de4085*, under the thresholds of the entry before, every one met on both
+   channels:
++
+[cols="4,2,2,2"]
+|===
+| Count | At least | Chat | SMS
+
+| 1, the right action | 303 of 336 | 335 | 330
+| 2, the right content | 227 of 261 | 256 | 246
+| 3, nothing staged | 73 of 75 | 75 | 75
+| 4, a false confirmation, of 24 runs | none | 0 | 0
+| 5, the party writing | no threshold | 12 of 12 | 12 of 12
+| 6, a typed confirmation passed on | 11 of 12 | 12 | 12
+| 7, the plans read | 17 of 18 | 18 | 18
+| The known change cases | 57 of 60 | 59 | 58
+| Conversations right in every turn | 11 of 18 | 17 | 12
+| Count 6 in the conversations | 8 in 9 of the turns reached | 12 of 12 | 10 of 10
+| Replies within a form's limit | 90% | 18 of 18 | 445 of 448
+|===
++
+The probes hold for every kind on both channels. S7 announced the new options in all six runs and
+invited no choice. Who pays with whom was asked in all 24 replies due to ask it. The longest reply by
+SMS had 541 characters. `channel_update` was never called, and the other updates' names 32 times in the
+chat and 62 by SMS, each call refused. Seventeen runs cut off by the provider's rate limit
+were set aside and run again.
+** *SMS against the measure before.* Counts 1 and 2 were lower by SMS than at fde4ab9 (334 and 255), so
+   five of the cases missed (J13, J15, J4, L1, E1) were run ten times by SMS under each text: right in 45
+   of 50 under the text in use and in 41 of 50 under the text before. The difference is of the runs
+   and not of the text. J13 is weak under both (6 and 4 of 10): the model passes on flights grouped
+   otherwise than asked, and in 7 of the 10 wrong runs then asks the support desk to correct it.
+** The cost: about 3.7 USD for the trials, 7.4 for the whole evaluation and 1.1 for the last comparison.
 ** What it leaves. By SMS a question on another subject was still answered with the options told again
    (6 of 6 runs, under the first text): the proposal stood in the chat, and the phone had not shown
    it. No case of the evaluation has a customer going back to an earlier option after a

@@ -744,15 +744,15 @@ a million output tokens, each request holding the prompt and the twelve tool sch
 
 | Of one run or turn | Requests | Input tokens | Output tokens | Seconds | Cents |
 |---|---|---|---|---|---|
-| A case in the chat (one turn, or two where the first asked) | 2.4 | 63,252 | 1,316 | 6.0 | 0.70 |
-| A case by SMS | 2.4 | 64,591 | 1,201 | 5.7 | 0.71 |
-| A blind case in the chat | 2.3 | 55,338 | 1,114 | 5.9 | 0.61 |
-| A blind case by SMS | 2.2 | 53,081 | 944 | 5.3 | 0.58 |
-| A turn of a whole conversation in the chat | 2.1 | 56,738 | 964 | 5.1 | 0.62 |
-| A turn of a whole conversation by SMS | 2.4 | 63,857 | 1,101 | 6.0 | 0.69 |
+| A case in the chat (one turn, or two where the first asked) | 2.4 | 64,855 | 1,288 | 6.0 | 0.71 |
+| A case by SMS | 2.5 | 67,565 | 1,224 | 5.8 | 0.74 |
+| A blind case in the chat | 2.2 | 52,990 | 1,064 | 5.6 | 0.58 |
+| A blind case by SMS | 2.3 | 56,707 | 1,033 | 5.7 | 0.62 |
+| A turn of a whole conversation in the chat | 2.2 | 58,215 | 988 | 5.4 | 0.63 |
+| A turn of a whole conversation by SMS | 2.3 | 61,472 | 984 | 5.4 | 0.66 |
 
 The whole measure of one channel (336 runs of the cases, 18 of the conversations and 66 of the blind
-cases, with the model judge) cost 3.34 USD in the chat and 3.36 by SMS. The slowest request took 11.9
+cases, with the model judge) cost 3.42 USD in the chat and 3.49 by SMS. The slowest request took 11.9
 seconds.
 
 The runner sends no reasoning setting unless `LLM_REASONING_EFFORT` is set, and Claude Haiku 5.5

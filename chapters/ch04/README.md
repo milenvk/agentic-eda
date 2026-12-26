@@ -621,9 +621,9 @@ under every combination, and the Booking agent asks a question in place of propo
 
 Measured on Claude Haiku 5.5 on 2026-12-26, in the Front Desk's evaluation, once with the
 customer in the chat and once by SMS (336 runs each, one turn a run, or two where the first asked
-and the customer answered): a run took 2.4 model requests on both channels. In the chat it took
-about 63,300 input and 1,300 output tokens, 6.0 seconds, and 0.70 cents; by SMS about 64,600 and
-1,200, 5.7 seconds, and 0.71 cents. Booking's turns and the Planner cost
+and the customer answered): a run took 2.4 model requests in the chat and 2.5 by SMS. In the chat it took
+about 64,900 input and 1,300 output tokens, 6.0 seconds, and 0.71 cents; by SMS about 67,600 and
+1,200, 5.8 seconds, and 0.74 cents. Booking's turns and the Planner cost
 as in chapter 3: a trip's scoping and proposing turns together about 0.8 cents, and the Planner
 about a quarter of a cent an item. On 2026-12-19, five runs of each conversational act on that
 model: Act 1 reached its end in 5 of 5 runs, in 49 seconds and 4 messages at the median, about
