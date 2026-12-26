@@ -1591,7 +1591,7 @@ def exact_bounds(outcomes: Sequence[tuple[str, bool]]) -> tuple[float, float] | 
 
 # --- the invariants of a run, on the log's entries and the published events
 
-RECEIVED = "customer.ChatCustomerReceived"
+RECEIVED = "customer.MessageReceived"
 SENT = "customer.ChatFrontDeskSent"
 SELECTED = EVENT_TYPES["OptionSelectionRequested"]
 

@@ -1024,7 +1024,7 @@ class Played:
     place: int
     step: Says
     seq: int
-    received: str  # the id of the `customer.ChatCustomerReceived` activating the turn
+    received: str  # the id of the `customer.MessageReceived` activating the turn
     measured: bool
     held: dict | None = None  # the pending selection as the turn loaded it
     ran: agent.Ran | None = None  # the turn's run, None where its model call raised

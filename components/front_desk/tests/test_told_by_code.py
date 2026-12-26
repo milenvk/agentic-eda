@@ -289,7 +289,7 @@ async def test_every_published_request_has_an_item_and_every_item_its_published_
 
     entry = await entry_of(talking, "Three things.", SUPPORT, IDEAS, CHANGE)
 
-    (received,) = talking.broker.of_type("customer.ChatCustomerReceived")
+    (received,) = talking.broker.of_type("customer.MessageReceived")
     requests = [e for e in talking.answered(received.id) if e.type != SENT]
     assert sorted((e.type, e.id) for e in requests) == sorted(
         (item["event_type"], item["event_id"]) for item in entry["sent"]

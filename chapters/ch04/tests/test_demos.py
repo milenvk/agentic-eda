@@ -62,8 +62,8 @@ class Run:
         for _ in range(deliveries - 1):
             self.audit.append(dict(sent))
         row = self.store(customer, kind="customer", correlation_id=sent["id"])
-        data = {"customer_id": customer, "seq": row["seq"]}
-        self.publish(types.CHAT_CUSTOMER_RECEIVED, data, sent["id"], sent["id"])
+        data = {"customer_id": customer, "seq": row["seq"], "channel": "chat"}
+        self.publish(types.MESSAGE_RECEIVED, data, sent["id"], sent["id"])
         return sent, row
 
     def reply(self, customer: int, sent: dict, row: dict, requests: list[dict] = ()) -> dict:
@@ -361,7 +361,7 @@ def test_a_message_stored_twice_and_answered_twice_is_found_out():
     run.reply(DAVID_ID, sent, row)
     assert findings(3, run.records(), FIRST) == [
         f"David's message {sent['id']} was stored 2 time(s), where it is stored once",
-        f"David's message {sent['id']} has 2 customer.ChatCustomerReceived, where it has one",
+        f"David's message {sent['id']} has 2 customer.MessageReceived, where it has one",
         f"David's message {sent['id']} has 2 replies of the front desk, where it has one",
     ]
 

@@ -23,8 +23,8 @@ def one_turn(*entries: tuple) -> tuple[list[dict], list[tuple[dict, int]]]:
     events = [
         {"type": event_types.CHAT_CUSTOMER_SENT, "id": "m1", "correlationid": "chat-1",
          "data": {"customer_id": 1}},
-        {"type": event_types.CHAT_CUSTOMER_RECEIVED, "id": "r1", "causationid": "m1",
-         "correlationid": "chat-1", "data": {"customer_id": 1, "seq": 1}},
+        {"type": event_types.MESSAGE_RECEIVED, "id": "r1", "causationid": "m1",
+         "correlationid": "chat-1", "data": {"customer_id": 1, "seq": 1, "channel": "chat"}},
     ]  # fmt: skip
     rows = [({"seq": 1, "direction": "inbound", "correlation_id": "chat-1", "kind": "customer"}, 1)]
     for seq, (kind, record_type, *cause) in enumerate(entries, start=2):
@@ -178,8 +178,8 @@ def two_messages(*turns: list[int]) -> tuple[list[dict], list[tuple[dict, int]]]
         events += [
             {"type": event_types.CHAT_CUSTOMER_SENT, "id": f"m{n}", "correlationid": f"chat-{n}",
              "data": {"customer_id": 1}},
-            {"type": event_types.CHAT_CUSTOMER_RECEIVED, "id": f"r{n}", "causationid": f"m{n}",
-             "correlationid": f"chat-{n}", "data": {"customer_id": 1, "seq": n}},
+            {"type": event_types.MESSAGE_RECEIVED, "id": f"r{n}", "causationid": f"m{n}",
+             "correlationid": f"chat-{n}", "data": {"customer_id": 1, "seq": n, "channel": "chat"}},
         ]  # fmt: skip
         rows.append(
             (

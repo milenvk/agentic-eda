@@ -80,9 +80,9 @@ class Stored:
         }
         await self.messages.commit(id, document, 0, f"message-{id}")
 
-    async def said(self, customer_id: int, seq: int, words: str) -> None:
+    async def said(self, customer_id: int, seq: int, words: str, **fields) -> None:
         """The customer's words."""
-        await self.message(customer_id, seq, "inbound", words, kind="customer")
+        await self.message(customer_id, seq, "inbound", words, kind="customer", **fields)
 
     async def agent(self, customer_id: int, seq: int, words: str, *sent: dict) -> None:
         """The model's words of a turn, with each request sent by the turn."""

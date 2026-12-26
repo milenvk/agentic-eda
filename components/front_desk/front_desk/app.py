@@ -19,9 +19,9 @@ from travel_agency.events.booking import (
     TripRequestRejected,
 )
 from travel_agency.events.customer import (
-    ChatCustomerReceived,
     ChatCustomerSent,
     ChatFrontDeskSent,
+    MessageReceived,
 )
 from travel_agency.events.destination import InspirationRequested, SuggestionPackReady
 from travel_agency.events.support import SupportRequested, SupportTicketResolved
@@ -61,7 +61,7 @@ activator = eda.attach(
     turns.handle,
     consumes=eda.consumes(
         ChatCustomerSent,
-        ChatCustomerReceived,
+        MessageReceived,
         TripCreated,
         TripRequestRejected,
         ProposalReady,
@@ -72,7 +72,7 @@ activator = eda.attach(
         SupportTicketResolved,
     ),
     produces=eda.produces(
-        ChatCustomerReceived,
+        MessageReceived,
         ChatFrontDeskSent,
         TripRequested,
         TripChangeRequested,

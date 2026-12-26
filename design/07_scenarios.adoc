@@ -111,7 +111,9 @@ an approval is walked in Walks 3 and 4.
   customer 1), with a derived id scoped to Anna (`06`, `ChatChannel`).
 . *`FrontDesk` stores the message, then handles it.* The first activation runs no model: it
   loads `Customer`, stores the message as a state of its own with the next `seq`, and
-  publishes `customer.ChatCustomerReceived` (key: customer 1). The second, on that event, reads
+  publishes `customer.MessageReceived` (key: customer 1), naming the message's `seq` and its
+  channel, the chat. On that event `ChatChannel` shows the message in each of Anna's open pages.
+  The second activation, on that event, reads
   Anna's stored messages and runs the model turn, which answers every message of Anna's not
   yet answered, here that message alone: it answers
   greetings and FAQs itself and asks for what is missing (the parties, the journeys, the
@@ -187,7 +189,7 @@ an approval is walked in Walks 3 and 4.
 . *Anna confirms.* Her next message ("yes") is answered by the next turn, the turn before it
   having answered every message up to then, and `confirm_selection`
   stages `booking.OptionSelectionRequested` (key: trip 1; proposal 1, rank 2), with an id
-  derived through the turn's `customer.ChatCustomerReceived`, whose own id is derived from the
+  derived through the turn's `customer.MessageReceived`, whose own id is derived from the
   event of her message, because the selection loaded is sendable: its record of the choice
   awaiting was committed by the earlier turn, and her message was stored after that record
   and sent after it was saved. The turn's commit stores a record of the choice sent and

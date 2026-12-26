@@ -191,7 +191,7 @@ chapter: a chapter's demonstration may follow a part of one, and this table says
   stamped deterministically onto `destination.SuggestionPackReady` inside FastAPI + `eda.attach`,
   zero PDF/MinIO dependency yet), `SupportAdapter` and Support Desk AaaS sim (the first component
   not written as agency code)
-| `customer.ChatCustomerSent`, `customer.ChatCustomerReceived`, and
+| `customer.ChatCustomerSent`, `customer.MessageReceived`, and
   `customer.ChatFrontDeskSent`, `destination.InspirationRequested` and
   `destination.SuggestionPackReady`, `support.SupportRequested` and
   `support.SupportTicketResolved`, the Audit Consumer upgraded to context-prefix subscriptions
@@ -206,7 +206,7 @@ chapter: a chapter's demonstration may follow a part of one, and this table says
   from `ChatChannel`; greetings, guardrails, slot gathering, local policy FAQs, and
   read-only `TripsView` `/mcp` lookups answered in one turn); a message stored by one
   activation with no model and handled by a second, on the Front Desk's own
-  `customer.ChatCustomerReceived`, so the message is in the store before the model runs, and a
+  `customer.MessageReceived`, so the message is in the store before the model runs, and a
   turn answers every message of the customer not yet answered, the activations of the others
   answering nothing (an agent advancing by consuming its own event, the lesson taught here); typed requests published when crossing into `booking`,
   `destination`, or `support` (the tools' Python fills the customer, converts the references,
@@ -253,8 +253,8 @@ chapter: a chapter's demonstration may follow a part of one, and this table says
   request sent during the proposing turn, the refused commit and the rerun in the logs). No
   semantic router and no local model in this chapter
 | `EMAIL_OUTREACH_ENABLED=1` (the durable `EmailFrontDeskSent` copy beside a non-email
-  originating channel), `FrontDesk`'s two activations for an email or SMS message (its
-  announcing event fixed with this chapter's contracts), booking's typed requests from
+  originating channel), `FrontDesk`'s two activations for an email or SMS message (announced, once
+  stored, by ch 4's `customer.MessageReceived`, its `channel` naming email or SMS), booking's typed requests from
   `WebPortal`, uniform `deploy.replicas: 2` across all 10
   active agency components behind `nginx:alpine`; per-key `Lanes`, `Watermark`, and
   `max_in_flight` demonstrated under a traffic spike and a mid-spike crash; the activator's
@@ -374,7 +374,7 @@ chapter: a chapter's demonstration may follow a part of one, and this table says
   decision, `ApprovalRequested` through the outbox, `HandoffRequested` on policy escalation
   (a question has no cap), the outbox closing the fact lost between a commit and its publish
   (the Front Desk's message stored and left unanswered by a lost
-  `customer.ChatCustomerReceived` as its example),
+  `customer.MessageReceived` as its example),
   `PlanningTimedOut`, the 48-hour approval timeout, the follow-up nudge scheduled from
   `ProposalReady` (`CustomerFollowUpDue` to `FollowUpRequested`, delivered over SMS by
   `FrontDesk`), `DisruptionAlerted` (delivered over SMS and Email by `FrontDesk`),

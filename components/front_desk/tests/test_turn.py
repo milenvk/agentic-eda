@@ -20,7 +20,7 @@
   own words alone stand as its responses; a record of no call is the result of a desk's update
   or of the agency's system; a turn run again on an unchanged log sends the same first
   request, byte for byte;
-- a `ChatCustomerReceived` delivered again runs no second turn, and one naming no
+- a `MessageReceived` delivered again runs no second turn, and one naming no
   stored message is a poison pill;
 - a reply of spaces alone is never sent: the model is asked again;
 - a turn at the limit of ten model requests sends nothing staged, sets no selection, ends the
@@ -55,10 +55,10 @@ from front_desk.customer import SEEDED, Customer, PendingSelection
 from pydantic import ValidationError
 from pydantic_ai.messages import ModelRequest, ModelResponse, ToolCallPart, ToolReturnPart
 from scripted import call
-from travel_agency.events.customer import ChatCustomerReceived
+from travel_agency.events.customer import MessageReceived
 from trips_read import REFERENCE, proposal, trip_read
 
-RECEIVED = "customer.ChatCustomerReceived"
+RECEIVED = "customer.MessageReceived"
 SENT = "customer.ChatFrontDeskSent"
 
 
@@ -278,7 +278,7 @@ async def test_the_activation_of_a_message_answered_already_answers_nothing(talk
     scripted.script(scripted.says("Hello."))
     await talking.say(ANNA, "Hi.", "chat-1")
     await talking.settled()
-    received = ChatCustomerReceived(customer_id=ANNA, seq=1)
+    received = MessageReceived(customer_id=ANNA, seq=1, channel="chat")
     attributes = {"time": iso(talking.clock.now()), "correlationid": "chat-1"}
     await publish_fact(talking.broker, SOURCE, received, attributes, id="received-again")
     await talking.settled()
@@ -383,7 +383,7 @@ async def test_every_row_and_event_of_a_turn_over_two_messages_takes_the_activat
 async def test_where_the_older_messages_event_is_lost_the_newer_one_activates_and_names_the_turn(
     talking,
 ):
-    """The older message is stored and its `ChatCustomerReceived` never delivered: the newer
+    """The older message is stored and its `MessageReceived` never delivered: the newer
     message's activation runs the turn answering both, and every row and every event of the
     turn takes the newer message's correlation id and its `seq`, through the activator."""
     await talking.store_message(
@@ -516,7 +516,7 @@ async def waiting(talking, *told: tuple[str, str], at: str = "2027-02-01T09:00:0
             correlation_id="c0",
             **fact(content),
         )
-    received = ChatCustomerReceived(customer_id=ANNA, seq=2)
+    received = MessageReceived(customer_id=ANNA, seq=2, channel="chat")
     attributes = {"time": told[-1][1] if told else at, "correlationid": "c1"}
     await publish_fact(talking.broker, SOURCE, received, attributes, id="r-1")
     await talking.settled()
@@ -596,7 +596,7 @@ async def test_a_request_opens_with_the_customers_words_after_a_run_of_front_des
     own = await stored("inbound", "Thanks.", 30)
     await stored("outbound", "Proposal X-3 is ready.", 31)  # told while "Thanks." waited
     scripted.script(scripted.says("Noted.", times=None))
-    received = ChatCustomerReceived(customer_id=ANNA, seq=own)
+    received = MessageReceived(customer_id=ANNA, seq=own, channel="chat")
     attributes = {"time": "2027-02-01T08:00:32+00:00", "correlationid": "c0"}
     await publish_fact(talking.broker, SOURCE, received, attributes, id="r-21")
     await talking.settled()
@@ -779,11 +779,11 @@ async def test_with_45_messages_a_request_holds_9_and_earlier_ones_are_read_back
 # --- a redelivery
 
 
-async def test_a_chat_customer_received_naming_no_stored_message_is_a_poison_pill(talking):
-    """A `ChatCustomerReceived` naming a `seq` with no stored message (a database put back from
+async def test_a_message_received_naming_no_stored_message_is_a_poison_pill(talking):
+    """A `MessageReceived` naming a `seq` with no stored message (a database put back from
     a backup older than the topic) fails its turn the same way on every delivery."""
     scripted.script(scripted.says("Noted.", times=None))
-    received = ChatCustomerReceived(customer_id=ANNA, seq=7)
+    received = MessageReceived(customer_id=ANNA, seq=7, channel="chat")
     attributes = {"time": "2027-02-01T09:30:00+00:00", "correlationid": "chat-0"}
     await publish_fact(talking.broker, SOURCE, received, attributes, id="received-of-nothing")
     await talking.settled()
@@ -795,7 +795,7 @@ async def test_a_chat_customer_received_naming_no_stored_message_is_a_poison_pil
     assert talking.messages(ANNA) == []
 
 
-async def test_a_chat_customer_received_naming_a_missing_message_among_stored_ones_is_poison(
+async def test_a_message_received_naming_a_missing_message_among_stored_ones_is_poison(
     talking,
 ):
     scripted.script(scripted.says("Noted.", times=None))
@@ -812,7 +812,7 @@ async def test_a_chat_customer_received_naming_a_missing_message_among_stored_on
     customers = talking.journal.state_store
     customer, version = await customers.load(ANNA)
     await customers.commit(ANNA, {**customer, "message_count": 4}, version, "counted-past")
-    received = ChatCustomerReceived(customer_id=ANNA, seq=3)
+    received = MessageReceived(customer_id=ANNA, seq=3, channel="chat")
     attributes = {"time": "2027-02-01T09:30:00+00:00", "correlationid": "chat-0"}
     await publish_fact(talking.broker, SOURCE, received, attributes, id="received-of-a-gap")
     await talking.settled()
@@ -842,7 +842,7 @@ async def test_a_stored_message_beyond_the_read_of_a_count_behind_fails_and_is_n
     customers = talking.journal.state_store
     customer, version = await customers.load(ANNA)
     await customers.commit(ANNA, {**customer, "message_count": 10}, version, "counted-behind")
-    received = ChatCustomerReceived(customer_id=ANNA, seq=10)
+    received = MessageReceived(customer_id=ANNA, seq=10, channel="chat")
     attributes = {"time": "2027-02-01T09:30:00+00:00", "correlationid": "c0"}
     await publish_fact(talking.broker, SOURCE, received, attributes, id="received-behind")
     await talking.settled()
@@ -854,7 +854,7 @@ async def test_a_stored_message_beyond_the_read_of_a_count_behind_fails_and_is_n
     assert scripted.requests() == []
 
 
-async def test_a_chat_customer_received_naming_a_message_of_the_front_desk_is_poison_with_why(
+async def test_a_message_received_naming_a_message_of_the_front_desk_is_poison_with_why(
     talking,
 ):
     scripted.script(scripted.says("Noted.", times=None))
@@ -867,7 +867,7 @@ async def test_a_chat_customer_received_naming_a_message_of_the_front_desk_is_po
         correlation_id="c0",
         **fact("Fact."),
     )
-    received = ChatCustomerReceived(customer_id=ANNA, seq=1)
+    received = MessageReceived(customer_id=ANNA, seq=1, channel="chat")
     attributes = {"time": "2027-02-01T09:30:00+00:00", "correlationid": "c0"}
     await publish_fact(talking.broker, SOURCE, received, attributes, id="received-of-a-reply")
     await talking.settled()
@@ -879,7 +879,7 @@ async def test_a_chat_customer_received_naming_a_message_of_the_front_desk_is_po
     assert scripted.requests() == []
 
 
-async def test_a_chat_customer_received_delivered_again_runs_no_second_turn(talking):
+async def test_a_message_received_delivered_again_runs_no_second_turn(talking):
     scripted.script(scripted.says("Noted.", times=None))
     await talking.say(ANNA, "Hello.", "chat-1")
     await talking.settled()

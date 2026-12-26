@@ -115,16 +115,17 @@ def test_one_trip_in_one_chat_from_the_first_message_to_the_approval(anna):
     with anna.socket() as socket:
         confirmed = exchange(anna, YES, types.ITINERARY_APPROVED)
         approval = confirmed.fact(types.ITINERARY_APPROVED)
-        # The turn's entries and the approval reach the socket as frames of the fields of the
-        # rows written by the Front Desk: the record of the choice sent, the model's words, and
-        # the record of the fact.
-        wanted = {e["data"]["seq"] for e in confirmed.records()}
+        # Anna's own message, the turn's entries and the approval reach the socket as frames of
+        # the fields of the rows written by the Front Desk: the customer's words, the record of
+        # the choice sent, the model's words, and the record of the fact.
+        yes_seq = confirmed.received["data"]["seq"]
+        wanted = {yes_seq} | {e["data"]["seq"] for e in confirmed.records()}
         wanted |= {confirmed.reply["data"]["seq"], told(approval)["data"]["seq"]}
-        frames = {}
-        while not wanted <= set(frames):
+        arrived = []
+        while not wanted <= {frame["seq"] for frame in arrived}:
             frame = socket.frame(seconds=30)
             if "seq" in frame:
-                frames[frame["seq"]] = frame
+                arrived.append(frame)
 
     # What a test checks.
     (selection,) = of_trip(trip_id, types.OPTION_SELECTION_REQUESTED)
@@ -158,7 +159,11 @@ def test_one_trip_in_one_chat_from_the_first_message_to_the_approval(anna):
     assert stored[changed.reply["data"]["seq"]]["sent"] == [
         {"desk": "booking_desk", "request": "trip_change", "reference": ref}
     ]
-    assert [frames[seq]["kind"] for seq in sorted(frames)] == ["record", "agent", "record"]
+    # The message is posted on the route, so its one frame names no `client_msg_id`.
+    said = [frame for frame in arrived if frame["kind"] == "customer"]
+    assert said == [{"seq": yes_seq, "kind": "customer", "text": YES}]
+    entries = sorted((f for f in arrived if f["kind"] != "customer"), key=lambda f: f["seq"])
+    assert [frame["kind"] for frame in entries] == ["record", "agent", "record"]
     # The rows as the Front Desk stored them: the restatement a record of the choice awaiting,
     # and the choice passed on a record naming the request published.
     rows = {m["seq"]: m for m, _ in messages_of(ANNA_ID)}
@@ -167,9 +172,9 @@ def test_one_trip_in_one_chat_from_the_first_message_to_the_approval(anna):
     assert rows[chosen["data"]["seq"]]["event_id"] == selection["id"]
     assert rows[chosen["data"]["seq"]]["awaiting_seq"] == restatement["data"]["seq"]
     assert not any(row.get("record_type") == "choice_ended" for row in rows.values())
-    assert all(stored[seq] == frame for seq, frame in frames.items())
+    assert all(stored[frame["seq"]] == frame for frame in arrived)
     assert not any("event" in key for entry in stored.values() for key in entry)
-    assert not any("event" in str(frame) for frame in frames.values())
+    assert not any("event" in str(frame) for frame in arrived)
     check_the_wishes_and_the_turns_as_scripted(created, trip_changed)
 
 

@@ -5,9 +5,10 @@ A message is posted over HTTP under a `client_msg_id` generated for it in this r
 customer's web account, so that no id generated here is shared by two customers, and a message of
 a second run is never taken for one of the first run's delivered again. The chat channel generates
 the event's id from the customer and that value, and answers with it: it is also the correlation
-id of the workflow started by the message, so every fact of that workflow holds it. The Front
-Desk's entries reach the customer on the socket, each as a frame of the stored row's fields:
-`{seq, kind, text}`, a record's `parts` and an `agent` entry's `sent` items. `shown` writes an
+id of the workflow started by the message, so every fact of that workflow holds it. The entries
+of the chat reach the customer on the socket, the customer's own messages among them once they
+are stored, each as a frame of the stored row's fields: `{seq, kind, text}`, a record's `parts`
+and an `agent` entry's `sent` items. `shown` writes an
 entry as the page shows it, by those fields alone: the front desk's words or a record under a
 label chosen by `kind`, a record's quoted part in the page's form (a desk's text in quotation
 marks, a wish not met after its mark, and a party's name in the record of what was sent after its
@@ -51,7 +52,7 @@ CUSTOMER_IDS = {ANNA: 1, DAVID: 2}
 # and planning's requests, each of a workflow of this run.
 HEARD = [
     types.CHAT_CUSTOMER_SENT,
-    types.CHAT_CUSTOMER_RECEIVED,
+    types.MESSAGE_RECEIVED,
     types.CHAT_FRONT_DESK_SENT,
     types.TRIP_REQUESTED,
     types.TRIP_CHANGE_REQUESTED,
@@ -158,8 +159,8 @@ class WebChat:
     @asynccontextmanager
     async def socket(self):
         """The customer's socket, open while the context lasts: a queue of its frames, each
-        entry of the Front Desk a frame of its fields, and the signal of a reply being prepared
-        `{typing: true}`."""
+        entry of the chat a frame of its fields, the customer's own among them, and the signal of
+        a reply being prepared `{typing: true}`."""
         address = self.address.replace("http://", "ws://", 1)
         frames: asyncio.Queue[dict] = asyncio.Queue()
         async with connect(f"{address}/ws/chat?web_account_id={self.account}") as opened:

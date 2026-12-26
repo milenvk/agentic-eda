@@ -36,8 +36,9 @@ Everything lives on `main`, organized so the whole book's code is visible at a g
   one part per chapter, with no promise of a release cycle. Its integration gate,
   `lib/agentic_eda/integration.sh`, runs its mechanisms in a small bank built on the library
   alone, as two replicas on Kafka and PostgreSQL, with no model.
-- **`lib/travel_agency/`**: the application's shared code, holding the event-type constants
-  and the event catalog as code, with the value objects the events share.
+- **`lib/travel_agency/`**: the application's shared code, holding the event-type constants,
+  the event catalog as code with its shared value objects, and the few rules read by several
+  components, such as the characters allowed in a customer's message.
 - **`lib/supplier_world/`**: the one seeded world the supplier simulators share (cities,
   airports, hotels, routes), installed by the simulators and the tests that build requests
   for them, never by an agent: the suppliers stand for systems outside the agency.

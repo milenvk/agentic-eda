@@ -45,9 +45,10 @@ ch 5 (`06_customer_relations.adoc`).
    `customer.ChatCustomerSent`), email (`EmailChannel` -> `customer.EmailCustomerSent`, ch 5),
    or SMS (`SmsChannel` -> `customer.SmsCustomerSent`, ch 5). `FrontDesk` stores a chat
    message as a state of its own in one short activation with no model, and publishes
-   `customer.ChatCustomerReceived` (`customer_id`, `seq`), keyed by the customer and consumed
-   by `FrontDesk` alone; the activation of that event reads the customer's stored messages and
-   runs the model turn, which answers every message of the customer not yet answered, that
+   `customer.MessageReceived` (`customer_id`, `seq`, `channel`), keyed by the customer and
+   consumed by `FrontDesk` and by `ChatChannel`, which shows a message of the chat in each of
+   the customer's open pages; the Front Desk's activation of that event reads the customer's
+   stored messages and runs the model turn, which answers every message of the customer not yet answered, that
    message among them. The turn collects the request's pieces by the rules of
    `06_customer_relations.adoc`, Collecting a Request, and when the trip requirements are complete its tool sends
    `booking.TripRequested` in booking's published language (`conversation_id`, `customer_id`,
@@ -365,10 +366,10 @@ Booking agent never reads a `customer.*` type, and the Planner reads none of boo
 | customer
 | 4
 
-| 1a. The Front Desk hands the stored message to its model turn
-| `customer.ChatCustomerReceived` (`customer_id`, `seq`)
+| 1a. The Front Desk announces the stored message, for its model turn and for the chat
+| `customer.MessageReceived` (`customer_id`, `seq`, `channel`)
 | `FrontDesk` (`customer`), in the activation that stored the message, with no model
-| `FrontDesk` (the model turn), audit
+| `FrontDesk` (the model turn), `ChatChannel` (the message in the customer's open pages), audit
 | customer
 | 4
 
@@ -1011,7 +1012,7 @@ Conventions:
   prefix's events
   travel on one topic (the adapter's mapping from ch 1). No event carries a sequence number or a
   per-event ordinal for ordering: order is the transport's, per key, never the consumer's by content.
-  The `seq` on `customer.ChatCustomerReceived` and the `*FrontDeskSent` events is the message's
+  The `seq` on `customer.MessageReceived` and the `*FrontDeskSent` events is the message's
   position among the customer's stored messages (`06_customer_relations.adoc`), a reference
   for the channels and never an ordering mechanism. The
   full identity conventions (UUID event ids, causation, `customer_id`, `trip_id`, the trip
@@ -1039,8 +1040,8 @@ Conventions:
 | Event | Producer | Typical consumers | Debut
 
 4+e| customer: registered customer accounts, channels, and `FrontDesk` deliveries (W1, W2, S2)
-| ChatCustomerSent | `ChatChannel`, carrying `customer_id`, `client_msg_id`, and `text` | Front Desk (stores the message and publishes `ChatCustomerReceived`), Observer, audit | ch 4
-| ChatCustomerReceived | Front Desk, in the activation that stores a customer's chat message, with no model; internal to the Front Desk; keyed by `customer_id`, carrying `customer_id` and the stored message's `seq`, with an id generated from the message's event, so a redelivery publishes it once | Front Desk (the model turn on the stored message), audit | ch 4
+| ChatCustomerSent | `ChatChannel`, carrying `customer_id`, `client_msg_id`, and `text` | Front Desk (stores the message and publishes `MessageReceived`), Observer, audit | ch 4
+| MessageReceived | Front Desk, in the activation that stores a customer's message, of any channel, with no model; keyed by `customer_id`, carrying `customer_id`, the stored message's `seq`, and its `channel`, with an id generated from the message's event, so a redelivery publishes it once | Front Desk (the model turn on the stored message), `ChatChannel` (via `LiveRelay`, for a message of the chat), audit | ch 4
 | ChatFrontDeskSent | Front Desk, one for each customer-facing entry stored on chat, carrying `customer_id`, `seq`, `text`, and optional `kind` (`agent` or `record`) | `ChatChannel` (via `LiveRelay`), Observer, audit | ch 4
 | EmailCustomerSent | `EmailChannel`, a registered customer's own words with the quoted reply chain removed in code, stamped with `customer_id` and published directly onto `customer` | Front Desk, Observer, audit | ch 5
 | EmailFrontDeskSent | Front Desk, carrying `customer_id`, `seq`, `to_address`, `subject`, `body_text`, optional `in_reply_to`, `kind`, and `sent` | `EmailChannel` (SMTP to Mailpit), Observer, audit | ch 5

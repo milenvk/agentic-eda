@@ -171,7 +171,7 @@ ch 5:
 
 * **The ordering key prevents the conflict.** Inputs sharing a topic and a key are serialized
   by the broker: the chat messages of one customer (`customer.ChatCustomerSent`, and the
-  `customer.ChatCustomerReceived` that follows each, on `customer` keyed by the customer's id),
+  `customer.MessageReceived` that follows each, on `customer` keyed by the customer's id),
   and the requests on one trip (on `booking`, keyed by the trip id). An aggregate with every
   input on one topic under one key has this for free, and its version check is a backstop for
   a rebalance only.
@@ -208,9 +208,9 @@ do not show a rebalance; ch 8 states that fence in one sentence.
 From ch 4 the `FrontDesk` has one activator, and a customer's message takes two activations.
 The activation of `customer.ChatCustomerSent` runs no model: it loads the `Customer`, stores
 the message as a state of its own with the next `seq`, and publishes
-`customer.ChatCustomerReceived`, keyed by the customer, under an id generated from the
+`customer.MessageReceived`, keyed by the customer, under an id generated from the
 message's event, so a redelivery publishes it once. The activation of
-`customer.ChatCustomerReceived` reads the customer's stored messages, runs the model turn,
+`customer.MessageReceived` reads the customer's stored messages, runs the model turn,
 stores the turn's entries, each with the next `seq`, and publishes one
 `customer.ChatFrontDeskSent` for each customer-facing entry. Both events
 are keyed by the customer on one topic, so a customer's two activations do not overlap, and a
@@ -238,11 +238,12 @@ Two costs of this arrangement are stated. A Front Desk model call that still rai
 its retries and its fallback model fails the activation, because the Front Desk has no rule
 to answer by, and the event is delivered again; on Kafka that pauses new work on the
 consumer until the event succeeds or, with `max_attempts` set, is parked (The Activation
-Protocol, below). And a publish of `customer.ChatCustomerReceived` failing after the storing
+Protocol, below). And a publish of `customer.MessageReceived` failing after the storing
 commit leaves the message stored and unanswered until the customer's next message: the
 redelivered `customer.ChatCustomerSent` is skipped as handled, and no model turn runs for it,
 but the message stays above the `Customer`'s answered mark, so the next message's turn answers
-it, under that message's correlation id. This is the first gap of The Activation Protocol,
+it, under that message's correlation id. Until a page loads the stored entries again, the
+message is absent from the customer's other open pages. This is the first gap of The Activation Protocol,
 below, closed by ch 8's outbox, which uses it as an example.
 
 == Causation Chains: Linking Events Across Aggregates
@@ -450,7 +451,7 @@ force at that point and not against the finished system.
   refusing the publish leaves the state advanced and the fact unpublished, and the redelivered
   inbound event is acknowledged as handled. Nothing records the lost fact, so a trip awaiting
   an answer with no `planning.PlanRequested` on the broker stalls silently, and from ch 4 a
-  customer's message stored with no `customer.ChatCustomerReceived` on the broker stays
+  customer's message stored with no `customer.MessageReceived` on the broker stays
   unanswered until the customer's next message, whose turn answers it (The Customer under the
   Version Check, above; ch 8 uses it as an example). Its
   harsher case is a request told and never published: a record of a choice sent, or the fields
@@ -476,9 +477,9 @@ force at that point and not against the finished system.
   length, so a chain of any depth carries no history in its ids, and its collision odds are a
   random UUID's. The first stated fact wins, which is the right rule for an LLM whose second
   answer may differ. It is always on from ch 3. The first component to rely on it is ch 4's
-  `FrontDesk`, whose `customer.ChatCustomerReceived` leaves under an id derived from the
+  `FrontDesk`, whose `customer.MessageReceived` leaves under an id derived from the
   event of the customer's message, and whose confirmed `booking.OptionSelectionRequested`
-  leaves under an id derived through that `ChatCustomerReceived`, the event of the turn, so a
+  leaves under an id derived through that `MessageReceived`, the event of the turn, so a
   redelivery or a rerun publishes each once, and ch 10 teaches it; a demo script with no client idempotency key keeps a random id, whereas channel
   ingress adapters (`ChatChannel`, `WebPortal`, `EmailChannel`, `SmsChannel`) derive deterministic
   UUIDv5 ids scoped to the verified principal and client or provider message key. A fact stated
@@ -2465,7 +2466,7 @@ across a change (Rejected options); a fresh proposal after a selection refused f
 offers may hold offers lapsing soon (A selection, case by case); a request naming a missing
 trip is not answered (Guards on every request about a trip); a Front Desk turn runs twice
 when a notification commits during it, a Front Desk model call that raises is delivered
-again, and a lost publish of `customer.ChatCustomerReceived` leaves a message unanswered
+again, and a lost publish of `customer.MessageReceived` leaves a message unanswered
 until the customer's next message, whose turn answers it, a wait closed by ch 8's outbox (The
 Customer under the Version Check). Two more are accepted because they need
 several hundred journeys to matter: `booking.ProposalReady` holds up to ten whole itineraries

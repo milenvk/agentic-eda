@@ -47,7 +47,7 @@ from scripted import call
 from travel_agency.reference import trip_reference
 from trips_read import REFERENCE, budget, limit, plan, proposal, trip_read
 
-RECEIVED = "customer.ChatCustomerReceived"
+RECEIVED = "customer.MessageReceived"
 SAID = "Hello, a question about my trips."
 
 

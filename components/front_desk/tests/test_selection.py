@@ -89,13 +89,13 @@ from travel_agency.events.booking import (
     TripChangeRequested,
     TripRequested,
 )
-from travel_agency.events.customer import ChatCustomerReceived
+from travel_agency.events.customer import MessageReceived
 from travel_agency.events.destination import InspirationRequested
 from travel_agency.events.support import SupportRequested
 from travel_agency.reference import proposal_reference, trip_reference
 from trips_read import REFERENCE, budget, limit, proposal, trip_read
 
-RECEIVED = "customer.ChatCustomerReceived"
+RECEIVED = "customer.MessageReceived"
 SENT = "customer.ChatFrontDeskSent"
 SELECTED = "booking.OptionSelectionRequested"
 
@@ -182,7 +182,7 @@ def selections(talking) -> list:
 
 
 def received(id: str) -> str:
-    """The id of the `ChatCustomerReceived` of the customer's message `id`."""
+    """The id of the `MessageReceived` of the customer's message `id`."""
     return derived_id(SOURCE, id, RECEIVED, 0)
 
 
@@ -1109,7 +1109,7 @@ async def stored(text: str, at: datetime | None = None) -> int:
     return seq
 
 
-RECEIVED_TYPE = "customer.ChatCustomerReceived"
+RECEIVED_TYPE = "customer.MessageReceived"
 
 
 async def answered(seq: int, *calls: dict, at_the_limit: bool = False) -> None:
@@ -1118,7 +1118,7 @@ async def answered(seq: int, *calls: dict, at_the_limit: bool = False) -> None:
     attributes = ContextAttributes(  # as the activator hands the request, in the workflow
         id=f"received-{seq}", type=RECEIVED_TYPE, source=SOURCE, correlationid=f"m-{seq}"
     )
-    request = ChatCustomerReceived(customer_id=ANNA, seq=seq, attributes_=attributes)
+    request = MessageReceived(customer_id=ANNA, seq=seq, channel="chat", attributes_=attributes)
     await Run.activated(request, lambda activation: turns.turn(activation, request))
     Run.branch.own_of[Run.branch.activations] = seq
     Run.branch.calls_of[Run.branch.activations] = [each["name"] for each in calls]
@@ -1956,9 +1956,9 @@ def test_every_kind_of_request_produced_by_the_front_desk_has_a_marker_or_a_reco
     out, are the kinds marked by a `sent` item, and the selection, told by its record."""
     from agentic_eda.contracts import Nothing
     from front_desk import app as served
-    from travel_agency.events.customer import ChatCustomerReceived, ChatFrontDeskSent
+    from travel_agency.events.customer import ChatFrontDeskSent, MessageReceived
 
-    own = {ChatCustomerReceived, ChatFrontDeskSent, Nothing}
+    own = {MessageReceived, ChatFrontDeskSent, Nothing}
     requests = set(served.activator._produced) - own
     marked = {type(request) for request, _ in KINDS_MARKED}
     assert requests == marked | {OptionSelectionRequested}

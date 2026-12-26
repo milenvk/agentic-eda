@@ -325,8 +325,11 @@ class Conversation:
             arrived = [getting.result()]
             while not frames.empty():
                 arrived.append(frames.get_nowait())
-            # The typing frame holds no entry.
-            told = [shown(frame) for frame in arrived if frame != TYPING]
+            # The typing frame holds no entry, and the customer's own message, sent back once
+            # stored, is no message of the agency's: it is printed as it is posted (`_post`).
+            told = [
+                shown(frame) for frame in arrived if frame != TYPING and frame["kind"] != "customer"
+            ]
             if not told:
                 continue
             for text in told:

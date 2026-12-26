@@ -168,7 +168,7 @@ book's spine runs through it anyway, because every pattern attaches to the trip'
 | `customer`
 | customer, preference, channel, message, sequence, pending selection, restatement,
   confirmation, email perimeter, SMS segment, delivery; `ChatCustomerSent`,
-  `ChatCustomerReceived` (internal to `FrontDesk`), `ChatFrontDeskSent`, `EmailCustomerSent`,
+  `MessageReceived` (a customer's message stored, of any channel), `ChatFrontDeskSent`, `EmailCustomerSent`,
   `EmailFrontDeskSent`, `SmsCustomerSent`, `SmsFrontDeskSent`, `PreferencesUpdated`; one
   aggregate, `FrontDesk`'s: the Customer (`customer_id`, full name, `web_account_id`, email,
   phone, preferences, the count of its messages, a pending selection, from ch 8 a corporate
@@ -333,9 +333,10 @@ label, the adults, the children) and booking's own `Child`, held by it, are defi
 booking's module (`travel_agency.events.booking`), and a person's name joins them with the
 Traveler entity.
 The shared kernel is otherwise the identities and the catalog of event types, as code in
-`lib/travel_agency`: the contracts, the trip reference, and one rule of the Trip read by two
-components, the link rule of a stay's ends (`travel_agency.stay_links`), and no other rule of
-any context. The rules of the Trip (its checks, the lining up of dates, the requirements of a
+`lib/travel_agency`: the contracts, the trip reference, one rule of the Trip read by two
+components, the link rule of a stay's ends (`travel_agency.stay_links`), one rule of a customer's
+message for every channel, the characters allowed in it (`travel_agency.characters`), and no
+other rule of any context. The rules of the Trip (its checks, the lining up of dates, the requirements of a
 suggestion) are the Booking agent's own code, the link rule aside, and a caller composing
 requirements does so with code of its own, so that the agents stay independent: the Front
 Desk reads the link rule from the library, to refuse before sending a stay stating a window
@@ -1651,7 +1652,7 @@ Planners, the Booking agent, the audit consumer, and the airline and hotel simul
   committed with it, and each handled-event note recorded under the label of its state's
   table. One activator. A chat message takes two activations: the first, on
   `ChatCustomerSent`, runs no model, stores the message with the next `seq`, and publishes
-  `customer.ChatCustomerReceived`; the second, on that event, reads the customer's stored
+  `customer.MessageReceived`; the second, on that event, reads the customer's stored
   messages, runs the model turn, stores the turn's entries, and publishes one
   `ChatFrontDeskSent` for each customer-facing entry. Email
   and SMS messages (`EmailCustomerSent`, `SmsCustomerSent`) join in ch 5. A turn answers and
@@ -1837,10 +1838,14 @@ Planners, the Booking agent, the audit consumer, and the airline and hotel simul
 | ChatChannel
 | 4
 | Customer Relations' Web Chat gateway: resolves `web_account_id` via
-  `StateView(table="customers")`, serves history from the customer's stored messages, read
-  through `StateView` and ordered by `seq`, publishes `customer.ChatCustomerSent`, and relays
-  each entry announced by `customer.ChatFrontDeskSent` across replicas over `LiveRelay`, as a
-  frame of the stored row's fields with no event type and no event id. Its page places each
+  `StateView(table="customers")`, serves history from the customer's stored messages of the
+  chat, read through `StateView` and ordered by `seq`, publishes `customer.ChatCustomerSent`,
+  and relays each customer's message and each customer-facing entry of the chat across replicas
+  over `LiveRelay`, the first announced by `customer.MessageReceived` and the second by
+  `customer.ChatFrontDeskSent`, as a frame of the stored row's fields, with the page's own
+  `client_msg_id` beside them on the sending page's socket alone, and with no event type and no
+  event id. A message of
+  another channel is skipped by the event's `channel`. Its page places each
   entry by `kind`, each quoted part of a record in an element of its own (a party's name in
   the record of what was sent among them), and a marker for each request sent, worded from the
   page's table by the item's fields (`06_customer_relations.adoc`).

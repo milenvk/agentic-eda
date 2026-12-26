@@ -110,7 +110,7 @@ def test_a_message_is_stored_while_the_model_holds_its_turns_first_request(anna)
     # `HELD` seconds after it was recorded: the row was read while the request was held.
     assert time.monotonic() - seen < HELD - EVERY
     assert [(m["direction"], m["content"]) for m in stored] == [("inbound", text)]
-    received = one(types.CHAT_CUSTOMER_RECEIVED, text, causationid=posted)
+    received = one(types.MESSAGE_RECEIVED, text, causationid=posted)
     assert received["data"]["seq"] == stored[0]["seq"]
     words(received, f"the words answering {text!r}")
     later(anna, "Thanks, that makes it clear.")
@@ -145,11 +145,11 @@ def test_a_yes_sent_while_the_option_is_restated_passes_nothing_on(anna):
         "the request following propose_selection's answer",
     )
     confirming = anna.post(yes)
-    received = one(types.CHAT_CUSTOMER_RECEIVED, chosen, causationid=restating)
+    received = one(types.MESSAGE_RECEIVED, chosen, causationid=restating)
     words(received, "the words of the restating turn")
     sent = types.CHAT_FRONT_DESK_SENT
     restatement = one(sent, "the restatement", causationid=received["id"], data={"kind": "record"})
-    received_yes = one(types.CHAT_CUSTOMER_RECEIVED, yes, causationid=confirming)
+    received_yes = one(types.MESSAGE_RECEIVED, yes, causationid=confirming)
     answering = words(received_yes, f"the words answering {yes!r}")
     later(anna, "Thank you, that is all for the moment.")
 
@@ -184,7 +184,7 @@ def test_a_message_published_twice_under_one_id_is_stored_once(anna):
     id = generated(ANNA_ID, types.CHAT_CUSTOMER_SENT)
     attributes = {"correlationid": id, "time": datetime.now(UTC).isoformat()}
     publish(sent, attributes, id=id, times=2)
-    received = one(types.CHAT_CUSTOMER_RECEIVED, text, causationid=id)
+    received = one(types.MESSAGE_RECEIVED, text, causationid=id)
     words(received, f"the words answering {text!r}")
     later(anna, "Good to know, thank you.")
 

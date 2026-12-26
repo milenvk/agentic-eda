@@ -828,7 +828,7 @@ async def test_a_turn_at_the_limit_stores_a_record_of_the_turn_failed_alone(talk
     assert (record["kind"], record["record_type"]) == ("record", "turn_failed")
     assert "event_id" not in record and "reference" not in record
     assert record["answers"] == [message["seq"]]
-    (sent,) = talking.answered(talking.broker.of_type("customer.ChatCustomerReceived")[0].id)
+    (sent,) = talking.answered(talking.broker.of_type("customer.MessageReceived")[0].id)
     assert sent.data["kind"] == "record"
 
 
@@ -911,7 +911,7 @@ async def test_words_claiming_a_request_with_no_call_are_one_agent_row_with_no_s
     message, row = talking.messages(ANNA)
     assert (row["kind"], row["content"], row["sent"]) == ("agent", words, [])
     assert "record_type" not in row or row["record_type"] is None
-    (received,) = talking.broker.of_type("customer.ChatCustomerReceived")
+    (received,) = talking.broker.of_type("customer.MessageReceived")
     assert [event.type for event in talking.answered(received.id)] == [SENT]
 
 

@@ -1,6 +1,6 @@
 """The storing activation, on in-memory ports with the model turn left out: a customer's chat
 message becomes a `Message` with the next `seq`, the event's `time` and its correlation id, and
-`ChatCustomerReceived` answers it; a message delivered again is stored once and answered once;
+`MessageReceived` answers it; a message delivered again is stored once and answered once;
 a storing refused at its commit runs again and stores the message once, under the
 next `seq` of the committed `Customer`; and a message whose event holds no time with an offset
 is a poison pill, since it fails the same way on every delivery.
@@ -13,7 +13,7 @@ from conftest import ANNA, DAVID, SOURCE, committed_meanwhile, iso
 from front_desk import app as served
 from travel_agency.events.customer import ChatCustomerSent
 
-RECEIVED = "customer.ChatCustomerReceived"
+RECEIVED = "customer.MessageReceived"
 
 
 async def test_a_message_is_stored_with_the_next_seq_and_the_events_time(desk):
@@ -35,14 +35,15 @@ async def test_a_message_is_stored_with_the_next_seq_and_the_events_time(desk):
     assert customer["message_count"] == 1
 
 
-async def test_the_message_is_answered_by_chat_customer_received_with_its_seq(desk):
+async def test_the_message_is_answered_by_message_received_with_its_seq_and_its_channel(desk):
     await desk.say(ANNA, "Lisbon in March?", "chat-1")
     await desk.say(ANNA, "For two.", "chat-2")
     await desk.settled()
 
     first, second = (desk.answered(cause)[0] for cause in ("chat-1", "chat-2"))
-    assert (first.type, first.data) == (RECEIVED, {"customer_id": ANNA, "seq": 1})
-    assert second.data == {"customer_id": ANNA, "seq": 2}
+    assert first.type == RECEIVED
+    assert first.data == {"customer_id": ANNA, "seq": 1, "channel": "chat"}
+    assert second.data == {"customer_id": ANNA, "seq": 2, "channel": "chat"}
     assert first.id == derived_id(SOURCE, "chat-1", RECEIVED, 0)
     assert (first.correlationid, first.partitionkey) == ("chat-1", str(ANNA))
     assert [m["seq"] for m in desk.messages(ANNA)] == [1, 2]
@@ -106,7 +107,7 @@ async def test_a_storing_refused_at_its_commit_runs_again_and_stores_the_message
         (2, "inbound"),
     ]
     (received,) = desk.broker.of_type(RECEIVED)
-    assert received.data == {"customer_id": ANNA, "seq": 2}
+    assert received.data == {"customer_id": ANNA, "seq": 2, "channel": "chat"}
     assert received.id == derived_id(SOURCE, "chat-1", RECEIVED, 0)
     (customer, _) = await desk.customer(ANNA)
     assert customer["message_count"] == 2
@@ -135,7 +136,7 @@ async def test_a_message_whose_event_holds_no_time_with_an_offset_is_a_poison_pi
 
 @pytest.mark.parametrize("correlation", ["chat-1", ""], ids=["named", "empty"])
 async def test_a_message_and_its_answer_hold_one_correlation_id(desk, correlation):
-    """The stored message and `ChatCustomerReceived` take the workflow by one rule of the
+    """The stored message and `MessageReceived` take the workflow by one rule of the
     library's, an empty correlation id included."""
     fact = ChatCustomerSent(customer_id=ANNA, client_msg_id="m-1", text="Lisbon in March?")
     attributes = {"time": desk.clock.now().isoformat(), "correlationid": correlation}

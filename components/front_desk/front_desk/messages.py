@@ -43,7 +43,7 @@ from pydantic import (
     model_validator,
 )
 
-from travel_agency.events.customer import Desk, RequestSent, Source, WishShown
+from travel_agency.events.customer import Channel, Desk, RequestSent, Source, WishShown
 from travel_agency.reference import proposal_reference, trip_reference
 
 from .causes import SentBack
@@ -235,7 +235,7 @@ class Message(BaseModel):
         description="For a customer's message, the `time` of the event carrying it, stamped by "
         "its channel; for an entry of the Front Desk, the time its activation staged it."
     )
-    channel: Literal["chat", "email", "sms"]
+    channel: Channel
     direction: Literal["inbound", "outbound"]
     content: str = Field(
         description="The whole text: the customer's words, the model's words, or a record's "
@@ -294,7 +294,7 @@ class Message(BaseModel):
         default=None,
         description="For an entry written by a model turn (its records, its `run` entry, its "
         "`agent` entry, or its record of the turn failed): the `seq` of the message whose "
-        "`ChatCustomerReceived` activated the turn. None for the customer's words and for an "
+        "`MessageReceived` activated the turn. None for the customer's words and for an "
         "entry written by the telling of a fact.",
     )
 

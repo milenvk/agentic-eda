@@ -32,9 +32,9 @@ from travel_agency.events.booking import (
     TripRequestRejected,
 )
 from travel_agency.events.customer import (
-    ChatCustomerReceived,
     ChatCustomerSent,
     ChatFrontDeskSent,
+    MessageReceived,
 )
 from travel_agency.events.destination import InspirationRequested, SuggestionPackReady
 from travel_agency.events.support import SupportRequested, SupportTicketResolved
@@ -61,7 +61,7 @@ def test_the_app_declares_one_activator_with_the_classes_of_chapter_4(monkeypatc
     assert declared["app"] is hosting.app and declared["agent"] is turns.handle
     assert set(declared["consumes"].classes) == {
         ChatCustomerSent,
-        ChatCustomerReceived,
+        MessageReceived,
         TripCreated,
         TripRequestRejected,
         ProposalReady,
@@ -72,10 +72,10 @@ def test_the_app_declares_one_activator_with_the_classes_of_chapter_4(monkeypatc
         SupportTicketResolved,
     }
     assert len(declared["consumes"].classes) == 10
-    told = set(declared["consumes"].classes) - {ChatCustomerSent, ChatCustomerReceived}
+    told = set(declared["consumes"].classes) - {ChatCustomerSent, MessageReceived}
     assert told == set(notifications.DESKS)  # every fact consumed is told, by its desk
     assert set(declared["produces"].__produces__) == {
-        ChatCustomerReceived,
+        MessageReceived,
         ChatFrontDeskSent,
         TripRequested,
         TripChangeRequested,

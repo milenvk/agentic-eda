@@ -1,10 +1,10 @@
 # Chapter 4: Conversational Channels, Polyglot Contexts, and External Boundaries
 
 A customer plans a trip in the web chat. The chat channel is a thin edge: it publishes each of
-the customer's messages as an event and carries the agency's messages back on a socket. The
+the customer's messages as an event and carries the stored entries of the chat back on a socket. The
 Front Desk, an agent on PydanticAI, has no route of the customer's at all. It answers each
 message in two activations: the first stores the message with no model and publishes
-`customer.ChatCustomerReceived`, and the second, on that event of its own, runs the model's
+`customer.MessageReceived`, and the second, on that event of its own, runs the model's
 turn. So the message is in the store before any model reads it, and a turn answers every
 message of the customer stored before it starts and not yet answered. A turn crossing into
 the booking context publishes one of booking's typed requests, written by the tools' code from
@@ -32,7 +32,7 @@ Where to read the code, in the chapter's order:
   entry by its kind, a record's quoted parts apart (a party's name in the record of what was
   sent among them), and a marker for each request sent, from a table of its own; and
   [live_relay.py](../../components/chat_channel/chat_channel/live_relay.py), the port carrying
-  a message's `seq` to the replica holding the customer's socket.
+  a message's `seq` to each replica holding a socket of the customer.
 - [front_desk/app.py](../../components/front_desk/front_desk/app.py): the one activator, its
   declarations, and the two stores of one journal, the customers and their messages.
 - [front_desk/turns.py](../../components/front_desk/front_desk/turns.py): the handler, a
@@ -187,7 +187,9 @@ Observe in the watch terminal. What every run shows:
    routine, printed in some runs on the book's default model too.
 2. `front-desk-1` receives `customer.ChatCustomerSent`, keyed by Anna's customer id, and its
    first activation stores the message with no model and publishes
-   `customer.ChatCustomerReceived`. The second activation, on that event, runs the model's turn:
+   `customer.MessageReceived`, with the message's `seq` and its `channel`. `chat-channel-1`
+   receives that event too, and sends the stored message to each open page of Anna's. The Front
+   Desk's second activation, on the same event, runs the model's turn:
    the model calls `request_trip` with the parties, the journeys (each with the parties making
    it), the stay, the budget, and Anna's own words about her wishes, and the tool's code
    numbers the parties, computes the flights items from the journeys, numbers the items, and
@@ -254,7 +256,7 @@ Observe in the watch terminal. What every run shows:
    items may arrive at once, and `booking-agent-1` then logs `the commit for
    planning.PlanProposed ... was refused (...); the activation runs again on the committed
    state`: chapter 3's version check, taught in chapter 5. `front-desk-1` logs the same for
-   `customer.ChatCustomerReceived` where a fact of booking (a new trip, an approval) is told
+   `customer.MessageReceived` where a fact of booking (a new trip, an approval) is told
    while a turn of Anna's runs, and the turn runs again on the committed state.
    `booking-agent-1` may also log `agentic_eda.adk: the LLM's call of present was refused:
    option 1: the dates do not line up: stay 3 checks in on ...`: the Booking agent's model
@@ -359,12 +361,12 @@ Observe in the watch terminal:
 1. `demo-redelivered-1` prints David's question with its `client_msg_id`, then the id answered
    to each post: the same id twice.
 2. `front-desk-1` receives both deliveries. The first is stored and announced by
-   `customer.ChatCustomerReceived`; for the second it logs `FrontDesk already handled` with
+   `customer.MessageReceived`; for the second it logs `FrontDesk already handled` with
    the event's id: the commit storing a message records the event's id against the customer, so
    the second delivery finds it handled.
 3. One turn runs, and its words are published as one entry of kind `agent`.
    `demo-redelivered-1` prints them, waits five seconds more, and prints the counts of the
-   workflow: two deliveries, one `customer.ChatCustomerReceived`, and one reply of the front
+   workflow: two deliveries, one `customer.MessageReceived`, and one reply of the front
    desk. A reply is counted by the `kind` of each `customer.ChatFrontDeskSent`: a turn setting
    or ending a choice publishes a record beside its words, and the record is no reply. Any
    other count ends the act with an error.
@@ -394,7 +396,7 @@ Observe in the watch terminal:
 
 Open `http://localhost:8000` in a browser to write as Anna, and
 `http://localhost:8000/?web_account_id=david` to write as David. The page shows the
-customer's latest fifty stored entries, the acts' entries among them, with each turn's calls
+customer's latest fifty stored entries of the chat, the acts' entries among them, with each turn's calls
 left out, and nothing of the events: the watch terminal shows those. The page
 orders the messages by their `seq`, since the agency's messages of one customer may be
 published out of order. Each entry stands in the element of its kind, read from a field of the
@@ -415,6 +417,12 @@ The Front Desk answers together only the messages stored before its turn starts.
 sent while the Front Desk is still answering is stored when that answer is done and gets the
 next reply, and several messages waiting when a turn starts are answered together, by one
 reply.
+
+Open the page in a second tab to see one conversation in both. A message shows at once in the
+tab sending it, and in the other tab once the Front Desk has stored it and published
+`customer.MessageReceived`, so a message sent while a turn runs shows in the other tab when that
+turn ends. The stored message comes back to the sending tab too, with the tab's own
+`client_msg_id`, and the page gives it its place by `seq` without showing it twice.
 
 While the page is not connected, a message typed is not sent and stays in the box, under a
 status line. The page connects again two seconds after its socket closes, and loads the stored
@@ -473,10 +481,11 @@ weighs cost and time against each other.
 - **A question between the choice and the yes costs a round.** Any entry of the agency after
   the record of the choice awaiting ends the choice, a reply to a question among them, so the
   customer names the option again. The record of its ending tells the customer so.
-- **A message stored with its `customer.ChatCustomerReceived` lost** after the commit stays
+- **A message stored with its `customer.MessageReceived` lost** after the commit stays
   stored and unanswered until the customer's next message: the delivery again finds the
-  message handled, and no turn runs for it, so the next message's turn answers both. Chapter
-  8's outbox closes the wait.
+  message handled, and no turn runs for it, so the next message's turn answers both. Until a page loads the stored entries again, the
+  message is absent from the customer's other open pages.
+  Chapter 8's outbox closes the wait.
 - **A request lost after its marker or its record is stored** still shows as passed on. A
   turn's entries are stored, then its requests published, so a request lost between the two
   leaves its marker and its record of what was sent, or the record of a choice sent, standing

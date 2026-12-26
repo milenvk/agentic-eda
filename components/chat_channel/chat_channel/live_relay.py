@@ -1,8 +1,8 @@
 """The LiveRelay port: a signal from one replica of the chat channel to the replicas holding a
 customer's sockets.
 
-A reply for a customer is handled by one replica of the channel, and the customer's browser
-is connected to any replica. The relay carries a short signal between them: "message 12 of
+The event of a stored entry, a reply or the customer's own message, is handled by one replica of
+the channel, and the customer's browser is connected to any replica. The relay carries a short signal between them: "message 12 of
 this customer is stored". It is not the broker: a signal with nobody listening is lost, and
 that is fine, because the content is a stored message, and a browser connecting again reads it
 from the store. A payload is therefore never content: a position and a few short fields, small

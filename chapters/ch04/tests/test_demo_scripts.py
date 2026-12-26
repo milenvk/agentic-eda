@@ -17,7 +17,7 @@ and the in-memory broker in Kafka's place.
   point, a character of an entry's text is printed as itself where Python calls it printable,
   and in its escaped form otherwise, while code's labels and markers print unchanged.
 - Act 3 posts one message twice under one `client_msg_id`, and passes only on two deliveries,
-  one `customer.ChatCustomerReceived` and one reply, an entry of kind `agent`, counted a few
+  one `customer.MessageReceived` and one reply, an entry of kind `agent`, counted a few
   seconds after the reply, whatever the records of the turn; Act 4 has David name Anna's latest
   trip, prints every entry of the turn, and says whether any request of the workflow reached
   booking.
@@ -106,6 +106,13 @@ class StandInChat:
         self.stored[self.seq] = entry
         return entry
 
+    def echo(self, text: str) -> None:
+        """The customer's own message, stored by the Front Desk, as the socket's frame."""
+        self.frames.put_nowait({"typing": True})
+        self.seq += 1
+        self.stored[self.seq] = {"seq": self.seq, "kind": "customer", "text": text}
+        self.frames.put_nowait(self.stored[self.seq])
+
     def tell(self, text: str, kind: str = "agent", *sent: dict) -> None:
         """An entry of the Front Desk, as the socket's frame, after a typing frame."""
         self.frames.put_nowait({"typing": True})
@@ -180,11 +187,21 @@ REQUIREMENTS = {"parties": [{"party": 1, "name": "Anna", "adults": 1, "children"
 NEW_TRIP = {"desk": "booking_desk", "request": "new_trip"}  # a `sent` item, as the frame holds it
 
 
-def a_whole_trip(*, approves: bool = True):
-    """The agency's side of Act 1: the trip opened and proposed after the request, the option
-    restated after the selection, and the approval after the "yes"."""
+def a_whole_trip(*, approves: bool = True, after: float = 0):
+    """The agency's side of Act 1: each message stored, and sent back on the socket; then the trip
+    opened and proposed after the request, the option restated after the selection, and the
+    approval after the "yes", each `after` that many seconds."""
 
     async def answer(chat: StandInChat, text: str, id: str) -> None:
+        chat.echo(text)
+        if after:
+            asyncio.get_running_loop().call_later(
+                after, lambda: asyncio.ensure_future(replies(chat, text, id))
+            )
+        else:
+            await replies(chat, text, id)
+
+    async def replies(chat: StandInChat, text: str, id: str) -> None:
         if text == REQUEST:
             await publish(
                 chat.broker,
@@ -280,6 +297,23 @@ async def test_the_act_ends_with_exit_code_0_when_code_sees_the_awaited_fact(cap
         "The agency's record:\n"
         "  Proposal AB12CD-1 is ready, with 1 option."
     )
+
+
+async def test_the_customers_own_message_on_the_socket_is_no_message_of_the_agencys(capsys):
+    """The socket sends the customer's own message back once it is stored, before the reply: the
+    script prints it once, as it posts it, and asks the customer's model at the reply alone."""
+    async with listening() as (broker, heard):
+        chat = StandInChat(broker, answer=a_whole_trip(after=0.2))
+        model = the_customer()
+        ending = await Conversation(ACT_1, "the goal", model, chat, heard, within=10).run()
+
+    assert ending.status == 0
+    assert len(model.asked) == 3
+    read = [m["content"] for m in model.asked[-1] if m["role"] == "user"]
+    assert not any(text in content for text in (REQUEST, SELECT, YES) for content in read)
+    shown = capsys.readouterr().out
+    assert shown.count(f"Anna writes: {REQUEST}") == 1
+    assert "The customer writes:" not in shown
 
 
 async def test_the_customers_request_and_the_trip_are_shown_as_booking_read_them(capsys):
@@ -798,7 +832,7 @@ def the_front_desk(
 
     async def reply(chat, id):
         chat.seq += 1
-        received = await chat.broker.publish(types.CHAT_CUSTOMER_RECEIVED, "FrontDesk", {"customer_id": 2, "seq": chat.seq}, attributes={"correlationid": id, "causationid": id})  # fmt: skip
+        received = await chat.broker.publish(types.MESSAGE_RECEIVED, "FrontDesk", {"customer_id": 2, "seq": chat.seq, "channel": "chat"}, attributes={"correlationid": id, "causationid": id})  # fmt: skip
         for record in records:
             await told(chat, id, "record", record, causationid=received.id)
         for _ in range(words):
@@ -831,7 +865,7 @@ async def test_act_3_posts_one_message_twice_under_one_client_msg_id(capsys):
     assert client_msg_id.startswith("david-")
     shown = capsys.readouterr().out
     assert "the same id" in shown
-    assert "2 deliveries" in shown and "1 customer.ChatCustomerReceived" in shown
+    assert "2 deliveries" in shown and "1 customer.MessageReceived" in shown
     assert "and 1 reply of the front desk," in shown and "stored once and answered once" in shown
     assert "Free until 30 days before." in shown
 
@@ -844,7 +878,7 @@ async def test_act_3_fails_when_the_second_delivery_is_stored_and_answered_again
 
     assert not done
     shown = capsys.readouterr().out
-    assert "2 customer.ChatCustomerReceived" in shown and "2 replies" in shown
+    assert "2 customer.MessageReceived" in shown and "2 replies" in shown
     assert "stored once and answered once" not in shown
 
 
@@ -855,7 +889,7 @@ async def test_act_3_counts_a_second_reply_arriving_within_its_grace(capsys):
 
     assert not done
     shown = capsys.readouterr().out
-    assert "1 customer.ChatCustomerReceived" in shown and "2 replies of the front desk" in shown
+    assert "1 customer.MessageReceived" in shown and "2 replies of the front desk" in shown
 
 
 async def test_act_3_passes_with_a_turn_publishing_a_record_beside_its_words(capsys):

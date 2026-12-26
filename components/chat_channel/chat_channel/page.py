@@ -4,7 +4,10 @@ The Front Desk's entries of one customer may be published out of `seq` order, so
 never orders entries by their arrival. One function, `place`, puts an entry among the others
 by its `seq`, and both the first load of the stored entries and every frame of the socket go
 through it. A message sent from the page shows at once, with no `seq` yet, after every entry
-shown so far, until the stored entries are loaded again.
+holding one. Its own frame, naming its `client_msg_id`, gives that element its `seq` and its
+place, and adds no second one; a load of the stored entries takes away an element still without
+a `seq`. A message sent from another open page of the customer arrives as a frame too. The line
+of a reply on its way is hidden by an entry of the front desk, and left by a customer's message.
 
 Each entry's element is chosen from its `kind` alone (`ELEMENTS`, one for each kind shown by the
 channel): the customer's words, the front desk's words, or a record. An entry of any other kind is
@@ -151,9 +154,11 @@ function place(entry) {
     return;
   }
   if (list.querySelector(`[data-seq="${entry.seq}"]`)) return;
-  const item = ELEMENTS[entry.kind](entry);
+  const posted = entry.client_msg_id && list.querySelector(`[data-client-msg-id="${entry.client_msg_id}"]`);
+  const item = posted || ELEMENTS[entry.kind](entry);
   item.dataset.seq = entry.seq;
-  const later = [...list.querySelectorAll("[data-seq]")].find((other) => Number(other.dataset.seq) > entry.seq);
+  const waits = (other) => other.dataset.seq === undefined;
+  const later = [...list.children].find((other) => waits(other) || Number(other.dataset.seq) > entry.seq);
   list.insertBefore(item, later ?? null);
 }
 
@@ -190,7 +195,7 @@ function start() {
       typing.hidden = false;
       return;
     }
-    typing.hidden = true;
+    if (frame.kind !== "customer") typing.hidden = true;
     place(frame);
   };
   socket.onclose = () => {
@@ -205,8 +210,11 @@ document.getElementById("compose").onsubmit = (event) => {
     notice.textContent = "Not connected: the message is not sent, and it stays in the box.";
     return;
   }
-  list.appendChild(element("li", "customer", input.value));
-  socket.send(JSON.stringify({ client_msg_id: `${Date.now()}-${Math.random().toString(36).slice(2)}`, text: input.value }));
+  const id = `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+  const item = element("li", "customer", input.value);
+  item.dataset.clientMsgId = id;
+  list.appendChild(item);
+  socket.send(JSON.stringify({ client_msg_id: id, text: input.value }));
   input.value = "";
 };
 

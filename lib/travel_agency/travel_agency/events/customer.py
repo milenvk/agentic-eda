@@ -1,5 +1,5 @@
-"""The customer context's events on the web chat: a customer's message, its storing, and the
-Front Desk's message to the customer.
+"""The customer context's events: a customer's message on the web chat, the storing of a
+customer's message of any channel, and the Front Desk's message to the customer.
 
 The chat channel writes a customer's message; the Front Desk writes the other two. Every event
 here is keyed by the customer and delivered in the order published; a conversation's own order
@@ -14,9 +14,13 @@ from pydantic import Field
 
 from agentic_eda.contracts import EventContract, event
 
-from ..event_types import CHAT_CUSTOMER_RECEIVED, CHAT_CUSTOMER_SENT, CHAT_FRONT_DESK_SENT
+from ..event_types import CHAT_CUSTOMER_SENT, CHAT_FRONT_DESK_SENT, MESSAGE_RECEIVED
 
 SEQ = Field(description="The message's position in the customer's conversation, counted from 1.")
+
+# The channels of a conversation: a stored message is on one of them. Read by the Front Desk for
+# its entries, and by a channel to know its own.
+Channel = Literal["chat", "email", "sms"]
 
 # The values of a request sent by a staging tool of the Front Desk, held on the turn's entry and
 # written as a marker by a channel: the desk receiving it, and the request. Read by the Front Desk
@@ -56,14 +60,20 @@ class ChatCustomerSent(EventContract):
     text: str = Field(description="The customer's words, as typed.")
 
 
-@event(CHAT_CUSTOMER_RECEIVED, order_per="customer_id")
-class ChatCustomerReceived(EventContract):
-    """The Front Desk stored a customer's chat message. Written and acted on by the Front Desk;
-    every consumer of the context receives it. It holds no text: the turn reads the stored
+@event(MESSAGE_RECEIVED, order_per="customer_id")
+class MessageReceived(EventContract):
+    """The Front Desk stored a customer's message, of any channel. Written by the Front Desk, and
+    acted on by two components: the Front Desk, for the turn, and the chat channel, which shows a
+    message of the chat in each of the customer's open pages and skips one of another channel.
+    Every consumer of the context receives it. It holds no text: the two read the stored
     message."""
 
     customer_id: int = Field(description="The customer sending the message.")
     seq: int = SEQ
+    channel: Channel = Field(
+        description="The channel of the message, so a channel skips another one's message with "
+        "no read."
+    )
 
 
 @event(CHAT_FRONT_DESK_SENT, order_per="customer_id")

@@ -1,10 +1,10 @@
 """The Front Desk's handler: one coroutine, dispatching on the class of the event activating it.
 
 - A customer's chat message is stored, as a `customer` entry with the next `seq`, and answered
-  by `ChatCustomerReceived`, so that the message is in the store before any model runs. An event
+  by `MessageReceived`, so that the message is in the store before any model runs. An event
   whose `time` is missing or holds no offset is a poison pill: it fails the same way on every
   delivery.
-- `ChatCustomerReceived` is handled by the model turn: every message of the customer stored and
+- `MessageReceived` is handled by the model turn: every message of the customer stored and
   not yet answered is answered with the view of its window (`history.view`), the model's real
   history, and the turn stages its entries, each with the next `seq`: first its records of the
   pending selection (a choice sent, ended or awaiting, `selection.close`), then its calls as made in
@@ -45,9 +45,9 @@ from agentic_eda.contracts import EventContract
 from agentic_eda import envelope
 from agentic_eda.state_view import StateView
 from travel_agency.events.customer import (
-    ChatCustomerReceived,
     ChatCustomerSent,
     ChatFrontDeskSent,
+    MessageReceived,
 )
 
 from . import adapter, agent, history, notifications, records, selection, shown
@@ -81,7 +81,7 @@ async def handle(request: EventContract) -> None:
     its storing, and each fact told (`notifications.DESKS`). Any other class raises."""
     if isinstance(request, ChatCustomerSent):
         store(eda.activation(), request)
-    elif isinstance(request, ChatCustomerReceived):
+    elif isinstance(request, MessageReceived):
         await turn(eda.activation(), request)
     elif type(request) in notifications.DESKS:
         await tell(eda.activation(), request)
@@ -89,7 +89,7 @@ async def handle(request: EventContract) -> None:
         raise TypeError(f"no handling of {type(request).__name__}")
 
 
-async def turn(activation: Activation, request: ChatCustomerReceived) -> None:
+async def turn(activation: Activation, request: MessageReceived) -> None:
     """The model turn triggered by the stored message `request.seq`, answering every message of
     the customer not yet answered, in one reply.
 
@@ -219,7 +219,7 @@ def day_of(message: dict) -> date:
 
 def store(activation: Activation, request: ChatCustomerSent) -> None:
     """The customer's message, stored with the next `seq`, the event's `time` as stamped by the
-    chat channel, and the event's correlation id; then `ChatCustomerReceived`. An event whose
+    chat channel, and the event's correlation id; then `MessageReceived`. An event whose
     `time` is missing or holds no offset is a poison pill, since no message is stored without
     the moment of its sending."""
     time = request.attributes_.time
@@ -236,7 +236,9 @@ def store(activation: Activation, request: ChatCustomerSent) -> None:
         correlation_id=correlation_of(request),
         created_at=request.attributes_.time,
     )
-    activation.answer(ChatCustomerReceived(customer_id=message.customer_id, seq=message.seq))
+    activation.answer(
+        MessageReceived(customer_id=message.customer_id, seq=message.seq, channel=message.channel)
+    )
 
 
 async def tell(activation: Activation, fact: EventContract) -> None:

@@ -27,6 +27,11 @@ def customer(seq: int, text: str) -> dict:
     return element("li", "customer", text, seq=str(seq))
 
 
+def own_message(text: str, client_msg_id: str, **data: str) -> dict:
+    """The customer's words sent from this page: with no `seq` until their frame comes."""
+    return element("li", "customer", text, clientMsgId=client_msg_id, **data)
+
+
 def agent(seq: int, text: str, *markers: str) -> dict:
     """The front desk's element: the model's words, then one marker for each request sent."""
     shown = [element("p", "marker", words) for words in markers]
@@ -223,7 +228,7 @@ def body_of(marker: str) -> str:
 # The fields of an entry, of a quoted part, of a `sent` item and of a frame read by the script:
 # every one but `text`, which is only set as the text of an element.
 FIELDS = {"seq", "kind", "parts", "sent", "quoted_from", "wish"}
-FIELDS |= {"desk", "request", "reference", "typing"}
+FIELDS |= {"desk", "request", "reference", "typing", "client_msg_id"}
 ENTRY = r"\b(?:entry|part|sent|frame)\b"
 # The one use of an entry's or a part's text: set as the text of an element, through `element`.
 SET_AS_TEXT = r'element\("\w+", "\w+", (?:entry|part)\.text\)'
@@ -305,6 +310,7 @@ def test_the_page_opens_its_socket_first_and_fetches_nothing_before_it_opens():
         "sockets": [{"url": SOCKET, "state": CONNECTING, "sent": []}],
         "fetched": [],
         "timers": [],
+        "typing": False,
         "status": "",
         "box": "",
     }
@@ -319,7 +325,10 @@ def test_once_the_socket_opens_the_stored_entries_are_loaded_and_placed_by_seq()
     chat.receive({"seq": 3, "kind": "agent", "text": "Asked."})
 
     assert chat.connection()["fetched"] == [STORED]
-    assert [entry.get("data") for entry in chat.entries()] == [{}, {"seq": "3"}]
+    assert chat.entries() == [
+        agent(3, "Asked."),
+        own_message("Two nights in Lisbon, please.", sent_ids(chat)[0]),
+    ]
 
     chat.answered(
         200,
@@ -348,8 +357,75 @@ def test_a_message_sent_on_the_open_socket_shows_at_once_and_leaves_the_box():
     (sent,) = chat.connection()["sockets"][0]["sent"]
     assert json.loads(sent)["text"] == "Two nights in Lisbon, please."
     assert set(json.loads(sent)) == {"client_msg_id", "text"}
-    assert chat.entries() == [element("li", "customer", "Two nights in Lisbon, please.")]
+    assert chat.entries() == [own_message("Two nights in Lisbon, please.", sent_ids(chat)[0])]
     assert chat.connection()["box"] == ""
+
+
+def sent_ids(chat: Page) -> list[str]:
+    """The `client_msg_id` of each message sent on the page's first socket."""
+    return [json.loads(sent)["client_msg_id"] for sent in chat.connection()["sockets"][0]["sent"]]
+
+
+def test_the_frame_naming_a_message_of_this_page_gives_its_element_a_seq_and_adds_none():
+    chat = Page()
+    chat.opened()
+    chat.answered(200, stored({"seq": 1, "kind": "agent", "text": "Hello, Anna."}))
+    chat.typed("Lisbon, please.")
+    (id,) = sent_ids(chat)
+
+    chat.receive({"seq": 2, "kind": "agent", "text": "Trip #1 is opened."})
+    chat.receive({"seq": 3, "kind": "customer", "text": "Lisbon, please.", "client_msg_id": id})
+
+    assert chat.entries() == [
+        agent(1, "Hello, Anna."),
+        agent(2, "Trip #1 is opened."),
+        own_message("Lisbon, please.", id, seq="3"),
+    ]
+
+
+def test_two_messages_sent_in_a_row_keep_their_order_as_each_ones_frame_comes():
+    """The first one's frame, and the reply to it, stand before the second message, still with
+    no `seq`: a message is stored after every entry holding one."""
+    chat = Page()
+    chat.opened()
+    for text in ("Lisbon, please.", "In May."):
+        chat.typed(text)
+    first, second = sent_ids(chat)
+
+    chat.receive({"seq": 1, "kind": "customer", "text": "Lisbon, please.", "client_msg_id": first})
+    chat.receive({"seq": 2, "kind": "agent", "text": "When?"})
+
+    shown = [own_message("Lisbon, please.", first, seq="1"), agent(2, "When?")]
+    assert chat.entries() == [*shown, own_message("In May.", second)]
+
+    chat.receive({"seq": 3, "kind": "customer", "text": "In May.", "client_msg_id": second})
+
+    assert chat.entries() == [*shown, own_message("In May.", second, seq="3")]
+
+
+def test_a_message_of_another_tab_is_added_and_the_pages_own_waits_for_its_frame():
+    """A frame naming no `client_msg_id` is no message of this page, whatever its text."""
+    chat = Page()
+    chat.opened()
+    chat.typed("Lisbon, please.")
+
+    chat.receive({"seq": 1, "kind": "customer", "text": "Lisbon, please."})
+
+    assert chat.entries() == [
+        customer(1, "Lisbon, please."),
+        own_message("Lisbon, please.", sent_ids(chat)[0]),
+    ]
+
+
+def test_a_customers_message_leaves_the_line_of_a_reply_on_its_way_and_a_reply_hides_it():
+    chat = Page()
+    chat.receive({"typing": True})
+
+    chat.receive({"seq": 1, "kind": "customer", "text": "Lisbon, please."})
+    assert chat.connection()["typing"] is True
+
+    chat.receive({"seq": 2, "kind": "agent", "text": "When?"})
+    assert chat.connection()["typing"] is False
 
 
 @pytest.mark.parametrize("state", ["connecting", "closed"])

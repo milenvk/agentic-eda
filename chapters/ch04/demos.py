@@ -212,7 +212,7 @@ def davids_messages(records: Records) -> list[dict]:
 
 def act_3(records: Records, first: date) -> list[str]:
     """A message delivered twice: two deliveries under one id, the message stored once, one
-    `customer.ChatCustomerReceived`, and one reply."""
+    `customer.MessageReceived`, and one reply."""
     messages = davids_messages(records)
     if len(messages) != 1:
         return [f"David sent {len(messages)} message(s) by the end of Act 3, where 1 is due"]
@@ -224,9 +224,9 @@ def act_3(records: Records, first: date) -> list[str]:
     stored = records.entries(DAVID_ID, kind="customer", correlation_id=id)
     if len(stored) != 1:
         found.append(f"David's message {id} was stored {len(stored)} time(s), where it is stored once")  # fmt: skip
-    received = [e for e in records.events(types.CHAT_CUSTOMER_RECEIVED) if e["causationid"] == id]
+    received = [e for e in records.events(types.MESSAGE_RECEIVED) if e["causationid"] == id]
     if len(received) != 1:
-        found.append(f"David's message {id} has {len(received)} {types.CHAT_CUSTOMER_RECEIVED}, where it has one")  # fmt: skip
+        found.append(f"David's message {id} has {len(received)} {types.MESSAGE_RECEIVED}, where it has one")  # fmt: skip
     replies = [e for e in records.events(types.CHAT_FRONT_DESK_SENT, kind="agent") if e["correlationid"] == id]  # fmt: skip
     if len(replies) != 1:
         found.append(f"David's message {id} has {len(replies)} replies of the front desk, where it has one")  # fmt: skip

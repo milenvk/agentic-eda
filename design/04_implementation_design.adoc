@@ -43,9 +43,10 @@ measuring a run.
 * **`travel_agency`, the application's shared code** (`lib/travel_agency/`, distributed as
   `travel-agency`): the event-type constants, the catalog as code (one module of `@event`
   classes per context, `events/planning.py` and `events/booking.py` through ch 3), the value
-  objects every context shares, defined beside the event classes using them, and from ch 13
-  the registry of the components' public keys, and one rule over the booking contract's
-  classes read by two components (`stay_links.py`, below). It is the domain map's shared
+  objects every context shares, defined beside the event classes using them, one rule over the
+  booking contract's classes read by two components (`stay_links.py`, below), the characters
+  allowed in a customer's message on every channel (`characters.py`, below), and from ch 13
+  the registry of the components' public keys. It is the domain map's shared
   kernel as code and nothing else.
 * **`supplier_world`, the suppliers' shared world** (`lib/supplier_world/`, distributed as
   `supplier-world`): the seeded world every
@@ -79,12 +80,15 @@ The application's code has a line of its own, between what its components share 
 one component keeps. `travel_agency` holds only what two or more
 components must agree on to talk to each other: the event classes and the value objects
 inside them, the event-type constants, the two notations of a trip's identity
-(`travel_agency.reference`), and the key registry. One rule joins them: the link rule of a
+(`travel_agency.reference`), and the key registry. Two rules join them. The first is the link rule of a
 stay's ends (`travel_agency.stay_links`), plain functions over the booking contract's
 classes, read by the Booking agent, lining up a stay's dates with its journeys, and by the
 Front Desk, refusing a stay stating a window of its own at an end tied to a journey before
 the request is sent. Two copies of the rule would drift apart, and the Front Desk imports
 nothing of the Booking agent, so the one function stands in the library.
+The second is the rule of the characters allowed in a customer's message
+(`travel_agency.characters`), one rule for every channel, read by `ChatChannel` from ch 4: a
+channel imports nothing of another channel, and a copy in each would drift apart in the same way.
 Everything a component needs only for itself lives in that component's directory: its
 aggregate and the aggregate's operations (the Booking agent's Trip, in
 `components/booking_agent/booking_agent/trip.py`), its prompts, its graph or agent tree, its
@@ -894,7 +898,7 @@ model an adapter concern. The activator owns five things.
   component may attach a second activator to the same app: each activator has its own
   subscriptions, and both share the component's name and consumer group. No component of the
   book needs one: `FrontDesk` attaches one activator, which consumes the customer's messages,
-  the facts told to the customer, and `customer.ChatCustomerReceived`, an event of its
+  the facts told to the customer, and `customer.MessageReceived`, an event of its
   own (`06_customer_relations.adoc`). An agent
   never meets the store any more than it meets the broker: the activator loads the declared
   aggregate by the state's key, located in the event as the declaration says, before the
@@ -979,7 +983,7 @@ model an adapter concern. The activator owns five things.
    build or another component, an inbound event's data and a state's stored document alike, by
    one reading function, and a class is strict where its own component builds it. A component
    reading an event outside its activator reads it by the same function, as the chat channel
-   reads `customer.ChatFrontDeskSent`. A record of a
+   reads `customer.MessageReceived` and `customer.ChatFrontDeskSent`. A record of a
    component's own declares `extra="forbid"` too where a change removes one of its fields, as the
    Booking agent's `Trip` and `Brief`, the Planner's graph state and the Front Desk's
    `Customer` do. A script or a test validating an event's data
@@ -1492,7 +1496,7 @@ items).
   Planner's facts, so only a newer request for the same item supersedes a run, and the other items of the trip go on being planned.
   No component merges several inbound events into one activation. `FrontDesk` needs no such
   declaration: the activation of a customer's oldest unanswered message, or of a later one
-  where the oldest one's `ChatCustomerReceived` was lost, runs a turn answering
+  where the oldest one's `MessageReceived` was lost, runs a turn answering
   every message of the customer then unanswered, read from its own store, and the activations
   of the messages answered with it answer nothing (`06_customer_relations.adoc`, What a model
   turn answers and reads).

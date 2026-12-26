@@ -84,12 +84,12 @@ def events(event_type: str, **attributes) -> list[dict]:
 
 
 def receipts(sent_id: str) -> list[dict]:
-    """Every record of a `ChatCustomerReceived` caused by the `ChatCustomerSent` of the id given,
+    """Every record of a `MessageReceived` caused by the `ChatCustomerSent` of the id given,
     each record counted, so a receipt published twice under one id is counted twice."""
     return [
         e
         for e in audit_record()
-        if e["type"] == event_types.CHAT_CUSTOMER_RECEIVED and e["causationid"] == sent_id
+        if e["type"] == event_types.MESSAGE_RECEIVED and e["causationid"] == sent_id
     ]
 
 
@@ -168,7 +168,7 @@ class Exchange:
 
     text: str
     posted: str  # the id of the `ChatCustomerSent`, the workflow's correlation id
-    received: dict  # the `ChatCustomerReceived` of the message stored
+    received: dict  # the `MessageReceived` of the message stored
     reply: dict  # the `ChatFrontDeskSent` of the turn's `agent` entry, the model's words
     facts: list[dict] = field(default_factory=list)
 
@@ -201,7 +201,7 @@ def exchange(chat: Chat, text: str, *facts: str) -> Exchange:
     the next message is posted only once they are, so no fact commits during a later turn by the
     test's own pacing."""
     posted = chat.post(text)
-    received = one(event_types.CHAT_CUSTOMER_RECEIVED, text, causationid=posted)
+    received = one(event_types.MESSAGE_RECEIVED, text, causationid=posted)
     reply = words(received, f"the words answering {text!r}")
     return Exchange(text, posted, received, reply).then(*facts)
 
@@ -307,7 +307,7 @@ def nothing_lost_and_nothing_told_twice() -> list[str]:
     entry is told under its own `kind`."""
     breaches = []
     sent = events(event_types.CHAT_CUSTOMER_SENT)
-    received = Counter(e["causationid"] for e in events(event_types.CHAT_CUSTOMER_RECEIVED))
+    received = Counter(e["causationid"] for e in events(event_types.MESSAGE_RECEIVED))
     told_events = events(event_types.CHAT_FRONT_DESK_SENT)
     words_by_cause = Counter(
         e["causationid"] for e in told_events if e["data"].get("kind") == "agent"
@@ -338,7 +338,7 @@ def nothing_lost_and_nothing_told_twice() -> list[str]:
             breaches.append(f"{message['id']}: {counted}")
             continue
         workflows.add(correlation)
-        (receipt,) = events(event_types.CHAT_CUSTOMER_RECEIVED, causationid=message["id"])
+        (receipt,) = events(event_types.MESSAGE_RECEIVED, causationid=message["id"])
         turn = [e for e in told_events if e["causationid"] == receipt["id"]]
         if not turn:  # answered by another message's turn, checked below
             continue

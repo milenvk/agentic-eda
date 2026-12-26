@@ -1430,7 +1430,7 @@ def a_message(seq: int, correlation: str) -> dict:
 
 def received(seq: int, correlation: str) -> dict:
     return {"type": checks.RECEIVED, "id": f"r{seq}", "correlationid": correlation,
-            "data": {"customer_id": 1, "seq": seq}}  # fmt: skip
+            "data": {"customer_id": 1, "seq": seq, "channel": "chat"}}  # fmt: skip
 
 
 def played(seq: int, *, held=None, calls=(), ended: bool = False) -> dict:

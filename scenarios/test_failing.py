@@ -26,7 +26,7 @@ ANSWER = "The agency adds no fee of its own to an option's total."
 def test_a_turn_failing_on_the_model_keeps_the_message_and_is_answered_once_a_rule_answers(anna):
     script(replies())
     posted = anna.post(TEXT)
-    received = one(types.CHAT_CUSTOMER_RECEIVED, TEXT, causationid=posted)
+    received = one(types.MESSAGE_RECEIVED, TEXT, causationid=posted)
     # More refused requests than one delivery makes: the event was delivered again.
     waited(
         lambda: len(turns_of(TEXT, among="unanswered")) > DELIVERY or None,

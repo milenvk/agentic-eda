@@ -74,7 +74,7 @@ from travel_agency.reference import trip_reference
 from trips_read import proposal, trip_read
 
 SAID = "Please see to my trips."
-RECEIVED = "customer.ChatCustomerReceived"
+RECEIVED = "customer.MessageReceived"
 REQUESTED = "booking.TripRequested"
 CHANGE = "booking.TripChangeRequested"
 OTHER = 4818  # another trip of Anna's
@@ -489,7 +489,7 @@ async def test_one_message_opening_three_trips_stages_three_requests_and_convers
 
 
 async def test_a_redelivered_message_sends_its_trip_request_once(talking):
-    """The `ChatCustomerReceived` of a message delivered again."""
+    """The `MessageReceived` of a message delivered again."""
     opened = call("request_trip", budgets=[], parties=[party("Anna")], stays=[stay("Anna")])
     await a_turn(talking, [opened])
     (event,) = talking.broker.of_type(RECEIVED)

@@ -100,7 +100,7 @@ def test_the_messages_are_published_while_the_front_desk_is_stopped(anna, david)
 
 def answered_once(posted: str, text: str) -> tuple[dict, dict]:
     """The message stored, and the one entry of its turn's words, waited for."""
-    received = one(types.CHAT_CUSTOMER_RECEIVED, text, causationid=posted)
+    received = one(types.MESSAGE_RECEIVED, text, causationid=posted)
     return received, words(received, f"the words answering {text!r}")
 
 
@@ -111,7 +111,7 @@ def test_take_option_2_and_yes_published_before_the_start_get_one_turn_and_one_r
     received, reply = answered_once(posted["chosen"], chosen(ref))
     sent = types.CHAT_FRONT_DESK_SENT
     restatement = one(sent, "the restatement", causationid=received["id"], data={"kind": "record"})
-    received_yes = one(types.CHAT_CUSTOMER_RECEIVED, YES, causationid=posted["yes"])
+    received_yes = one(types.MESSAGE_RECEIVED, YES, causationid=posted["yes"])
     also([on_message("Thank you, I will read it first.", reply="You are welcome.")])
     exchange(david, "Thank you, I will read it first.")
 
@@ -155,7 +155,7 @@ def test_25_messages_stored_before_the_start_get_one_turn_and_one_reply(anna):
     also([on_message("That is all of my notes.", reply="Thank you, all noted.")])
     exchange(anna, "That is all of my notes.")
 
-    later = [one(types.CHAT_CUSTOMER_RECEIVED, note(n), causationid=each)
+    later = [one(types.MESSAGE_RECEIVED, note(n), causationid=each)
              for n, each in enumerate(posted[1:], 2)]  # fmt: skip
     sent = types.CHAT_FRONT_DESK_SENT
     assert all(events(sent, causationid=each["id"]) == [] for each in later)
