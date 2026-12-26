@@ -322,15 +322,19 @@ Observe in the watch terminal, after the request as in Act 1:
    Planner for the stay over the range of check-in days allowed by the window, and the
    proposal may hold an option flying David on another day of his window, the stay checking
    in with the earliest first night of its parties.
-3. The message of the new trip lists the wishes as read. On a careful reading, the aisle seat
-   is asked by Anna on her own flights, and the view of the river by both on the stay, as in
-   one run:
+3. The message of the new trip lists the wishes as read. On a careful reading, the view of the
+   river is asked by both on the stay, and the aisle seat by Anna on her own flights. In one run
+   Anna's message also asked for aisle seats for both, if possible, a wish of its own:
 
    ```text
      The wishes as booking read them:
-       w1 (important), asked by Anna, for item 1: I'd like an aisle seat on my flights.
-       w2 (must), asked by Anna and David Chen, for item 3: Hotel with a view of the river.
+       w1 (important), asked by Anna and David, for item 3: We'd like a hotel with a view of the river.
+       w2 (important), asked by Anna, for item 1: I'd like an aisle seat on my own flights.
+       w3 (nice to have), asked by Anna and David, for items 1 and 2: The travellers would like aisle seats too, if possible.
    ```
+
+   The strength follows what is said of a wish (`if possible` makes it optional), never how politely
+   or how briefly it is asked.
 
    Where Anna asks the aisle seat for both (`An aisle seat on our own flights, please.`), it is
    read on both flights items, as asked by both. `demo-parties-1` prints a green ✔ at the first
