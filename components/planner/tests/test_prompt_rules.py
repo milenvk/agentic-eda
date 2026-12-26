@@ -140,8 +140,10 @@ RANKINGS: list[tuple[str, str]] = [
         "price against convenience.",
     ),
     ("own_order_holds", "and the rows' {compared} need no comparing"),
-    ("own_order_another_code", "name another, and the row belongs where that"),
-    ("order_against_the_marks", "The order is not changed for a requirement of low importance"),
+    ("own_order_another_code", "name another, and the row stands where that"),
+    ("order_against_the_marks", "A row moves up past another only where the one above breaks a"),
+    ("order_against_a_requirement_set_aside", "a row clearly nearer to it goes first"),
+    ("order_against_all_else", "All else decides only between rows equal in the order"),
     ("too_like_another", "too like one above it unnamed rather than move it down"),
 ]
 
@@ -225,8 +227,8 @@ RULES: dict[str, list[tuple[str, str]]] = {
         ),
         (
             "rank_flights_days_dismissed",
-            "Where `day` is among what the parties say does not matter, shown below, other days "
-            "are as good.",
+            "Anything shown below as not mattering, such as `day`, weighs nothing, or less than the "
+            "wish placed above it.",
         ),
     ],
     "rank_stays": [
@@ -244,8 +246,8 @@ RULES: dict[str, list[tuple[str, str]]] = {
         ),
         (
             "rank_stays_dates_dismissed",
-            "Where `day` is among what the parties say does not matter, shown below, other dates "
-            "are as good.",
+            "Anything shown below as not mattering, such as `day`, weighs nothing, or less than the "
+            "wish placed above it.",
         ),
         (
             "rank_stays_few_rooms",

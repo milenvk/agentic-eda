@@ -1420,10 +1420,11 @@ Planners, the Booking agent, the audit consumer, and the airline and hotel simul
   codes only, so that the model never copies a fare's text) and saying what it gives up. It
   takes a requirement's weight from the importance written by the translation, which has read
   the wish's label of strength and the parties' emphasis, and does not read them again. Where
-  the parties gave an order, a broken requirement of high or normal importance may put a row
-  behind a later one breaking none, and a requirement of low importance decides only between
-  rows counted as equal by the order: the order holds a wish for the least or the most of
-  something, or one put above another, so it comes first by the parties' own word. The ranking
+  the parties gave an order, it decides: a row moves up past another only where the one above
+  breaks a requirement of high or normal importance, not placed by the parties below the order,
+  and the row moving up meets it or comes clearly nearer to it, for a loss in the order small
+  beside that gain. A firm requirement set aside comes before the order, and everything else
+  decides only between rows counted as equal by it. The ranking
   weighs every wish but one
   depending on a choice made for another item: for such a wish it names choices differing in
   what the wish turns on, so that one of them can fit. An
