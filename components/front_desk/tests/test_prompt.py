@@ -77,6 +77,10 @@ RULES: dict[str, list[tuple[str, str]]] = {
             "one_reply_for_all",
             "Answer every message of the customer not yet answered, all together, in one reply",
         ),
+        (
+            "updates_not_answered",
+            "even standing last, after the messages, it adds to what you know and is told again only",
+        ),
         ("these_messages_decide", "the messages you answer now alone decide what you do"),
         ("answers_what_was_shown", "A message answers only what was shown before it was written"),
         ("conversation_as_stored", "The conversation is given as stored, in order"),
@@ -201,6 +205,7 @@ RULES: dict[str, list[tuple[str, str]]] = {
         ("marker_only_when_sent", "your words never claim a request not sent"),
         ("tell_from_fields", "from the fields of the tool's answer, in your own words"),
         ("say_what_next", "so the reply does not restate it: it says what happens next"),
+        ("new_options_follow", "invites no choice among the options proposed before"),
         ("tell_refusal", "A request a desk refused changed nothing: tell what was refused and why"),
         (
             "refusal_next",

@@ -3181,7 +3181,8 @@ five items, with the answers fixed in code before any run):
   a reply. The evaluation gained group S (seven cases by SMS or moving between the two), 112 cases
   in all, and was run whole twice for each text: every message in the chat, group S apart, and then
   every message by SMS, under the same references and thresholds. Three texts were measured, 84bf50f,
-  77c424a and fde4ab9, and the last is the one in use.
+  77c424a and fde4ab9. The text in use differs from the last in two rules, and was measured on the
+  changes of a trip alone (the next entry).
 ** *What the first two measurements changed.*
 *** At 84bf50f a reply by SMS was limited to 320 characters. 93% of the replies were within it, and
     4 of 9 replies read one by one left out a question for a needed piece. By SMS the model also
@@ -3269,6 +3270,37 @@ group S.
 *** A change asked for by SMS and proposed while the customer writes in the chat is told by SMS alone,
     and nothing in the chat says that it came. The design chooses this (the channel of the request), and
     no measurement asks what a customer expects.
+* *A proposal arriving while a message waits* (2026-12-26, the same model and evaluation, trial runs
+  read by one reader). In S7 a text raising the budget waits while the trip's proposal is told. The
+  change was sent rightly in every run, so every count was right, and the reply then told the
+  proposal again and asked which option the customer wanted, often with no word of the new options to come.
+** *The cause is the order of the entries, and not the channel.* The proposal stands after the message, so
+   it is the last entry read by the model. With every message in the chat the fault was the same, and
+   with the proposal before the message it was gone: ten of ten replies on each channel then said that
+   new options would come. A question on another subject met it too. Two replies retelling a proposal by
+   SMS also called an option over a budget that held it.
+** *The change.* The prompt says that only a message is answered, and that a desk's update, told by the
+   system as it arrived, is told again only where a message asks about it. It also says what
+   follows a change: new options, with no choice invited among the earlier ones. The new sha256 of
+   the prompt's two files (`front_desk.v1.md` now 18,361 bytes) is
+   `252728ccf618488a71045b1173f65eb66658fd67c779c9ad66ac3ef3a9055246`; the tools and the
+   sentences are unchanged.
+** *The result, on 31 runs before and 31 after of a change waiting so* (a budget raised by SMS and in the
+   chat, a wish added by SMS): new options announced in 14, then 30; a choice among the earlier
+   options invited in 26, then 4; the options told again in 28, then 4. A customer asking for news still
+   gets the options (8 of 8 by SMS).
+** *A stronger reason did harm.* A first text added that choosing an earlier option would lose the change.
+   No choice was then invited in 40 runs, and the model argued with a customer picking an option of the
+   first of two proposals: the choice was set in 3 of 6 runs, against all 6 under the text before.
+   With the reason left out it is set in 13 of 14.
+** *The side effects looked for.* The 47 cases passing a change on, and the case asking which
+   of two proposals is meant (D3), twice in the chat and once by SMS: the right action in 144 of 144
+   runs. The whole evaluation was not run again.
+** The cost: about 3.7 USD.
+** What it leaves. By SMS a question on another subject was still answered with the options told again
+   (6 of 6 runs, under the first text): the proposal stood in the chat, and the phone had not shown
+   it. No case of the evaluation has a customer going back to an earlier option after a
+   change, and no count reads a reply for a choice invited.
 * *Local models on scoping, ordering, and proposing* (2026-12-08, on Ollama, the same 36
   runs, a proposing request of 82 alternatives; the times are rough upper bounds, measured on
   a laptop that was running other work and throttling itself, and are to be measured again

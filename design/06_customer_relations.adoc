@@ -565,7 +565,10 @@ unanswered so `Activator` raises `NoAnswer`/`RejectedAnswer` for redelivery).
   starts, and no later one: the customer's events run one after another in the customer's
   lane, so a message sent while a turn runs is stored when that turn ends and is answered by
   the next turn (Order and conflict, below). A fact committed while a turn runs refuses the
-  turn's commit, and the turn run again reads the log again, the fact included. A new
+  turn's commit, and the turn run again reads the log again, the fact included. A fact told
+  while a message waits stands after that message in the history, so it may be the last entry
+  read by the model. It is known and not answered: code told it to the customer as it arrived,
+  so the reply tells it again only where a message asks about it. A new
   `Customer` starts with the mark at 0, no message answered; a `Customer` written by an
   earlier build holds no mark and fails at load, so its volume is started anew
   (`05_data_consistency_and_state_model.adoc`), and no log of an earlier build is read for a
@@ -2449,6 +2452,13 @@ names, never by their numbers, each item with its places, its dates and its room
 budgets with what each covers, for a change each part added, replaced or removed, and marks
 each value filled by code as arranged by the agency. One sentence of the customer corrects any
 of it, as a change.
+
+After a change, what happens next is new options, since the booking desk plans the trip again:
+the reply says that they will come, and invites no choice among the options proposed before. An
+option accepted puts the requirements of its own proposal back in force
+(`05_data_consistency_and_state_model.adoc`), so inviting one would invite the customer to undo
+the change just sent. An earlier option chosen by the customer in so many words is restated and
+confirmed like any other.
 
 *How it is enforced.* Code validates the shape of a request and the rule of Asking, refusing
 and showing, above, and the model reads the customer's words. Beside a trip's shape,
