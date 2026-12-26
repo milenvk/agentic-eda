@@ -744,22 +744,21 @@ first.
 
 ## What a run costs
 
-Measured on 26 December 2026 on 112 cases, before the last change of the prompt and of
-`request_trip` (its measure is in design 04), on Claude Haiku 5.5 with `LLM_REASONING_EFFORT`
-unset, at 0.10 USD a million input tokens and 0.50 USD
+Measured on 26 December 2026 on the prompt, the tools and the sentences shipped now, on
+Claude Haiku 5.5 with `LLM_REASONING_EFFORT` unset, at 0.10 USD a million input tokens and 0.50 USD
 a million output tokens, each request holding the prompt and the twelve tool schemas:
 
 | Of one run or turn | Requests | Input tokens | Output tokens | Seconds | Cents |
 |---|---|---|---|---|---|
-| A case in the chat (one turn, or two where the first asked) | 2.4 | 64,855 | 1,288 | 6.0 | 0.71 |
-| A case by SMS | 2.5 | 67,565 | 1,224 | 5.8 | 0.74 |
-| A blind case in the chat | 2.2 | 52,990 | 1,064 | 5.6 | 0.58 |
-| A blind case by SMS | 2.3 | 56,707 | 1,033 | 5.7 | 0.62 |
-| A turn of a whole conversation in the chat | 2.2 | 58,215 | 988 | 5.4 | 0.63 |
-| A turn of a whole conversation by SMS | 2.3 | 61,472 | 984 | 5.4 | 0.66 |
+| A case in the chat (one turn, or two where the first asked) | 2.4 | 64,047 | 1,291 | 7.3 | 0.71 |
+| A case by SMS | 2.5 | 67,663 | 1,260 | 7.3 | 0.74 |
+| A blind case in the chat | 2.2 | 53,502 | 1,043 | 6.8 | 0.59 |
+| A blind case by SMS | 2.2 | 54,158 | 988 | 6.7 | 0.59 |
+| A turn of a whole conversation in the chat | 2.2 | 58,656 | 1,001 | 6.6 | 0.64 |
+| A turn of a whole conversation by SMS | 2.4 | 63,677 | 1,016 | 7.0 | 0.69 |
 
-The whole measure of one channel (336 runs of the cases, 18 of the conversations and 66 of the blind
-cases, with the model judge) cost 3.42 USD in the chat and 3.49 by SMS. The slowest request took 11.9
+The whole measure of one channel (345 runs of the cases, 18 of the conversations and 66 of the blind
+cases, with the model judge) cost 3.42 USD in the chat and 3.61 by SMS. The slowest request took 12.3
 seconds.
 
 The runner sends no reasoning setting unless `LLM_REASONING_EFFORT` is set, and Claude Haiku 5.5

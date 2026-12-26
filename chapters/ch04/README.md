@@ -621,16 +621,19 @@ under every combination, and the Booking agent asks a question in place of propo
 ## What it costs and how long it takes
 
 Measured on Claude Haiku 5.5 on 2026-12-26, in the Front Desk's evaluation, once with the
-customer in the chat and once by SMS (336 runs each, one turn a run, or two where the first asked
+customer in the chat and once by SMS (345 runs each, one turn a run, or two where the first asked
 and the customer answered): a run took 2.4 model requests in the chat and 2.5 by SMS. In the chat it took
-about 64,900 input and 1,300 output tokens, 6.0 seconds, and 0.71 cents; by SMS about 67,600 and
-1,200, 5.8 seconds, and 0.74 cents. Booking's turns and the Planner cost
+about 64,000 input and 1,300 output tokens, 7.3 seconds, and 0.71 cents; by SMS about 67,700 and
+1,300, 7.3 seconds, and 0.74 cents. Booking's turns and the Planner cost
 as in chapter 3: a trip's scoping and proposing turns together about 0.8 cents, and the Planner
 about a quarter of a cent an item. On 2026-12-19, five runs of each conversational act on that
 model: Act 1 reached its end in 5 of 5 runs, in 49 seconds and 4 messages at the median, about
 4.43 cents a run; Act 2 in 5 of 5 runs, in 65 seconds and 2 messages at the median, about 3.12
 cents a run, the customer's own model calls among them. These runs of the acts were made before the
-prompt named the channel of a reply and its form. Act 5 ran once on the model, on 2026-12-26, and
+prompt named the channel of a reply and its form.
+On 2026-12-26, on the text shipped now, Act 2 reached its end in 7 of 7 runs, in 48 seconds and 1
+message at the median; in one run Anna wrote a second message, to say that a wish read as hers was
+David's too. The cost of these runs was not counted. Act 5 ran once on the model, on 2026-12-26, and
 reached its end in under a minute. Its cost was not counted: from the costs above, its four turns of
 the Front Desk, one proposing turn and two items planned come to about 4 cents. The cents of a run
 are an estimate from the measured cost of each turn. The Front Desk's model hands the provider's

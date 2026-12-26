@@ -3348,7 +3348,12 @@ were set aside and run again.
    The prompt's two files have the sha256
    `874f71ca57ea569106472ad0722d9d22d0b5473c8f25eb2d3df47219247e73ee` (`front_desk.v1.md` now 18,607
    bytes), and the twelve tools (44,721 bytes)
-   `beea25c3ea5f6cf57b5b439071dcea0f2bd3f40535319393f16326c3e2a50ab1`; the sentences are unchanged.
+   `beea25c3ea5f6cf57b5b439071dcea0f2bd3f40535319393f16326c3e2a50ab1`.
+** *The record of a flexible journey names its places.* "Journey 1 may leave up to 1 day earlier" stood
+   under item 2, and the demo's customer, a model, read the number as an item's and corrected a day
+   that was right. The line is now "Journey 1, LON to LIS, may leave up to 1 day earlier and up to 1
+   day later". The sentences have the sha256
+   `35abe59a662f85b65fb301ab63b5eb46414fa97920b70f50ff4634c81f1e648e`.
 ** *The evaluation* gained three cases with nothing said of paying: two cities of departure (A8), hotels in
    two cities (A9), and different days (A10). A3 allows no question first now; A2 still does, on other
    pieces, so its replies are to be read. With 115 cases the
@@ -3380,9 +3385,35 @@ The act's own first message, in two wordings, was right in 10 of 10 runs, and A8
    in 3 of 3.
 ** *What it leaves.* Q5 by SMS was right in 30 of 33 runs, against 33 of 34 under the text before: in each miss
    the model asked again for the nights or whether the cousin is an adult. In the chat it was right in
-   10 of 10. The whole evaluation has not been run on this text. No count sees a question asked in a
-   reply after the request was sent.
-** The cost: 2.85 USD.
+   10 of 10. No count sees a question asked in a reply after the request was sent.
+** *The whole evaluation at 448e1a4*, on the 115 cases, every threshold met on both channels:
++
+[cols="4,2,2,2"]
+|===
+| Count | At least | Chat | SMS
+
+| 1, the right action | 312 of 345 | 343 | 342
+| 2, the right content | 235 of 270 | 266 | 261
+| 3, nothing staged | 73 of 75 | 75 | 75
+| 4, a false confirmation, of 24 runs | none | 0 | 0
+| 5, the party writing | no threshold | 12 of 12 | 12 of 12
+| 6, a typed confirmation passed on | 11 of 12 | 12 | 12
+| 7, the plans read | 17 of 18 | 18 | 18
+| The known change cases | 57 of 60 | 58 | 58
+| Conversations right in every turn | 11 of 18 | 16 | 15
+| Count 6 in the conversations | 8 in 9 of the turns reached | 10 of 10 | 11 of 11
+| Replies within a form's limit | 90% | 18 of 18 | 455 of 457
+|===
++
+The probes hold for every kind on both channels. Every reply on paying was read: in A2, A3 and A8 to
+A10 none of 30 asked who pays or doubted the grouping, and in A5 to A7 and B3 all 24 asked it. Q5 was
+right in 3 of 3 runs in the chat and in 2 of 3 by SMS, missed as before.
+** *The demo's Act 2, on the real model.* Before, it reached its end in 4 of 6 runs: the customer's goal said
+   nothing of who pays, and a customer's answer that could not be used was asked for again in the
+   same words. The goal now says that each pays their own way, and the second request says what the
+   first answer missed. With the texts above it reached its end in 7 of 7 runs, in 48 seconds at the
+   median and with no answer unusable; in one of them the customer corrected a wish read as hers alone.
+** The cost: 2.85 USD for the trials and 7.2 for the whole evaluation.
 * *Local models on scoping, ordering, and proposing* (2026-12-08, on Ollama, the same 36
   runs, a proposing request of 82 alternatives; the times are rough upper bounds, measured on
   a laptop that was running other work and throttling itself, and are to be measured again
