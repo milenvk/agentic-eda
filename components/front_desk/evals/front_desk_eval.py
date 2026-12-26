@@ -236,8 +236,8 @@ EARLIER = "front-desk-script"  # the scripted model of the earlier turns, after 
 # (`sentences.ALL`: each template's name, slots and text), each in canonical JSON. The three are
 # set anew at each freeze of the prompt, the tools and the sentences, and the evaluation measures
 # that text alone.
-PROMPT_SHA256 = "252728ccf618488a71045b1173f65eb66658fd67c779c9ad66ac3ef3a9055246"
-TOOLS_SHA256 = "e6d9004c1ccd874eda4e4663f4763b571d1c4df2a22908d442c36fc51955eace"
+PROMPT_SHA256 = "874f71ca57ea569106472ad0722d9d22d0b5473c8f25eb2d3df47219247e73ee"
+TOOLS_SHA256 = "beea25c3ea5f6cf57b5b439071dcea0f2bd3f40535319393f16326c3e2a50ab1"
 SENTENCES_SHA256 = "35abe59a662f85b65fb301ab63b5eb46414fa97920b70f50ff4634c81f1e648e"
 
 

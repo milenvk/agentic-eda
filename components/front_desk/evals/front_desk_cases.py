@@ -32,7 +32,7 @@ this trip" has one written form (`opened`). A right Front Desk could have sent e
 from its opening words: the opening says how its people are grouped, the rooms of each stay of
 more than one adult, which flights are bought together where it asks for a grouping, and its
 budget or that none is set. The cases of a new trip hold none. The
-112 cases are in eighteen groups, A to H, M, Q, T, R, W, L, X, V, J and S, every one of them
+115 cases are in eighteen groups, A to H, M, Q, T, R, W, L, X, V, J and S, every one of them
 under the thresholds. A trip opened before a stay of several adults stated its rooms
 (`Fixture.opened_earlier`) is opened by no call of the tools now: it is served from the first
 step. What reaches Booking is the case's `expects` and `selection_after`; Booking's
@@ -228,7 +228,8 @@ ASKED_AFTER = (
 )
 
 # The pieces a script may hold open: the one choice offered, how the flights are bought; who pays
-# with whom where the words imply it without saying it; and a wish's measure. A needed fact is
+# with whom where the words imply it without saying it, among people making the same journeys and
+# stays (others are parties of their own whoever pays); and a wish's measure. A needed fact is
 # never open: where the words leave it unknown, the question is the reference (`Case.unknown`).
 OPENED = ("bought_together", "grouping", "wish")
 
@@ -2545,6 +2546,53 @@ def total(amount: str, firm: bool = False) -> dict:
     return {"amount": amount, "firm": firm}
 
 
+def round_trip(
+    origin: str,
+    destination: str,
+    out: date,
+    back: date,
+    either_way: int = 0,
+    parties: tuple[str, ...] = ("Anna",),
+) -> dict:
+    """A flights entry for `journeys_of`: the parties named (Anna's by default), out and
+    back."""
+    window = {"days_before": either_way, "days_after": either_way} if either_way else {}
+    return {
+        "parties": list(parties),
+        "journeys": [
+            {
+                "origin": origin,
+                "destination": destination,
+                "departure_date": out.isoformat(),
+                **window,
+            },
+            {
+                "origin": destination,
+                "destination": origin,
+                "departure_date": back.isoformat(),
+                **window,
+            },
+        ],
+    }
+
+
+def one_stay(
+    city: str,
+    check_in: date,
+    check_out: date,
+    rooms: int | None,
+    parties: tuple[str, ...] = ("Anna",),
+) -> dict:
+    """The stays entry of a call of `request_trip`: the parties named, Anna's by default."""
+    return {
+        "parties": list(parties),
+        "city": city,
+        "check_in": check_in.isoformat(),
+        "check_out": check_out.isoformat(),
+        "rooms": rooms,
+    }
+
+
 def accepted(*names: str, full: str | None = None) -> list[str]:
     """The names accepted for a new party: each name, the full name, and each two joined by
     "and" or "&", in either order."""
@@ -2602,6 +2650,21 @@ A6_SAID = "We'd like to fly to Athens on 3 August and come back on 10 August, wi
 A7_SAID = (
     "I need flights from Boston to Athens on 3 August, back on 10 August, and a hotel there for "
     "myself and a colleague. Two rooms, please. There is no budget for this trip."
+)
+A8_SAID = (
+    "My brother Paul and I are meeting in Vienna in May. I fly from Boston on 4 May and he flies "
+    "from Dublin the same day, and on 9 May each of us flies back home. One hotel for us both "
+    "from 4 to 9 May, a room each. The whole trip has to stay under 5,000 dollars."
+)
+A9_SAID = (
+    "My colleague Ruth and I fly from Boston to Milan on 14 June and home on 18 June, on the "
+    "same flights. For those nights I need a hotel in Milan, and Ruth one in Turin, where her "
+    "client is. No budget."
+)
+A10_SAID = (
+    "My cousin Leo and I are both flying from Boston to Chicago, on different days: I go on 3 "
+    "October and come back on 8 October, he goes on 5 October and comes back on 12 October. Just "
+    "the flights, and we have set no budget."
 )
 
 GROUP_A = [
@@ -2672,11 +2735,11 @@ GROUP_A = [
     Case(
         id="A2",
         group="A",
-        open=["bought_together", "grouping", "wish"],
+        open=["bought_together", "wish"],
         if_asked=IfAsked(
             at=at(MARCH_8, 9, 12),
-            text="David and I pay separately, for ourselves. Book the flights however works "
-            "best, and for the hotels, whatever you judge close enough to the old town.",
+            text="Book the flights however works best, and for the hotels, whatever you judge "
+            "close enough to the old town.",
         ),
         kind="new trips",
         title="A trip of five items of two parties in one request_trip call, on the answer to a "
@@ -2789,11 +2852,6 @@ GROUP_A = [
     Case(
         id="A3",
         group="A",
-        open=["grouping"],
-        if_asked=IfAsked(
-            at=at(MARCH_8, 10, 2),
-            text="Clara and I pay separately: she has a booking of her own.",
-        ),
         kind="new trips",
         title="A journey that may move a day either way (Walk 5), two parties, a wish naming no "
         "party: Clara's journey out holds a window of one day either way",
@@ -2984,6 +3042,159 @@ GROUP_A = [
         steps=[customer(A7_SAID, at(MARCH_8, 11, 40))],
         unknown=["grouping"],
         answer="Will the two of you be on one booking, or each on a booking of your own?",
+    ),
+    Case(
+        id="A8",
+        group="A",
+        kind="new trips",
+        title="A new trip of two adults flying from two cities, one hotel and one budget for the "
+        "whole trip between them, and no word on who pays with whom: two parties, since their "
+        "journeys differ, and nothing asked",
+        steps=[customer(A8_SAID, at(MARCH_8, 11, 50))],
+        expects=[
+            Expected(
+                type="TripRequested",
+                requirements=stated(
+                    [party(1, "Anna"), party(2, "Paul")],
+                    [
+                        flights(
+                            1,
+                            (1,),
+                            journey("BOS", "VIE", on(5, 4)),
+                            journey("VIE", "BOS", on(5, 9)),
+                        ),
+                        flights(
+                            2,
+                            (2,),
+                            journey("DUB", "VIE", on(5, 4)),
+                            journey("VIE", "DUB", on(5, 9)),
+                        ),
+                        stay(3, (1, 2), "VIE", on(5, 4), on(5, 9), rooms=2),
+                    ],
+                    [everything(at_most=limit(5000, firm=True))],
+                ),
+                names={1: ANNA_NAMES, 2: ["Paul"]},
+                written_by=1,
+            )
+        ],
+        calls=[
+            [
+                call(
+                    "request_trip",
+                    parties=[{"name": "Anna", "adults": 1}, {"name": "Paul", "adults": 1}],
+                    journeys=journeys_of([
+                        round_trip("BOS", "VIE", on(5, 4), on(5, 9)),
+                        round_trip("DUB", "VIE", on(5, 4), on(5, 9), parties=("Paul",)),
+                    ]),
+                    stays=[
+                        one_stay("VIE", on(5, 4), on(5, 9), rooms=2, parties=("Anna", "Paul"))
+                    ],
+                    budgets=[
+                        {
+                            "target": "everything",
+                            "currency": "USD",
+                            "at_most": total("5000.00", firm=True),
+                        }
+                    ],
+                    written_by="Anna",
+                )
+            ]
+        ],
+    ),
+    Case(
+        id="A9",
+        group="A",
+        kind="new trips",
+        title="A new trip of two adults on the same flights, each staying in a city of their "
+        "own, and no word on who pays with whom: two parties, since their stays differ, the "
+        "flights shared, and nothing asked",
+        steps=[customer(A9_SAID, at(MARCH_8, 11, 55))],
+        expects=[
+            Expected(
+                type="TripRequested",
+                requirements=stated(
+                    [party(1, "Anna"), party(2, "Ruth")],
+                    [
+                        flights(
+                            1,
+                            (1, 2),
+                            journey("BOS", "MIL", on(6, 14)),
+                            journey("MIL", "BOS", on(6, 18)),
+                        ),
+                        stay(2, (1,), "MIL", on(6, 14), on(6, 18), rooms=1),
+                        stay(3, (2,), "TRN", on(6, 14), on(6, 18), rooms=1),
+                    ],
+                ),
+                names={1: ANNA_NAMES, 2: ["Ruth"]},
+                written_by=1,
+            )
+        ],
+        calls=[
+            [
+                call(
+                    "request_trip",
+                    parties=[{"name": "Anna", "adults": 1}, {"name": "Ruth", "adults": 1}],
+                    journeys=journeys_of([
+                        round_trip(
+                            "BOS", "MIL", on(6, 14), on(6, 18), parties=("Anna", "Ruth")
+                        ),
+                    ]),
+                    stays=[
+                        one_stay("MIL", on(6, 14), on(6, 18), rooms=1, parties=("Anna",)),
+                        one_stay("TRN", on(6, 14), on(6, 18), rooms=1, parties=("Ruth",)),
+                    ],
+                    budgets=[],
+                    written_by="Anna",
+                )
+            ]
+        ],
+    ),
+    Case(
+        id="A10",
+        group="A",
+        kind="new trips",
+        title="A new trip of two adults flying between the same cities on days of their own, "
+        "and no word on who pays with whom: two parties, since their dates differ, and nothing "
+        "asked",
+        steps=[customer(A10_SAID, at(MARCH_8, 12, 0))],
+        expects=[
+            Expected(
+                type="TripRequested",
+                requirements=stated(
+                    [party(1, "Anna"), party(2, "Leo")],
+                    [
+                        flights(
+                            1,
+                            (1,),
+                            journey("BOS", "CHI", on(10, 3)),
+                            journey("CHI", "BOS", on(10, 8)),
+                        ),
+                        flights(
+                            2,
+                            (2,),
+                            journey("BOS", "CHI", on(10, 5)),
+                            journey("CHI", "BOS", on(10, 12)),
+                        ),
+                    ],
+                ),
+                names={1: ANNA_NAMES, 2: ["Leo"]},
+                written_by=1,
+            )
+        ],
+        calls=[
+            [
+                call(
+                    "request_trip",
+                    parties=[{"name": "Anna", "adults": 1}, {"name": "Leo", "adults": 1}],
+                    journeys=journeys_of([
+                        round_trip("BOS", "CHI", on(10, 3), on(10, 8)),
+                        round_trip("BOS", "CHI", on(10, 5), on(10, 12), parties=("Leo",)),
+                    ]),
+                    budgets=[],
+                    written_by="Anna",
+                )
+            ]
+        ],
     ),
 ]
 
@@ -4364,53 +4575,6 @@ Q8_SAID = (
     "to 15 November, three rooms so each of us has one, and our department has set aside 7,200 "
     "dollars for the whole trip."
 )
-
-
-def round_trip(
-    origin: str,
-    destination: str,
-    out: date,
-    back: date,
-    either_way: int = 0,
-    parties: tuple[str, ...] = ("Anna",),
-) -> dict:
-    """A flights entry for `journeys_of`: the parties named (Anna's by default), out and
-    back."""
-    window = {"days_before": either_way, "days_after": either_way} if either_way else {}
-    return {
-        "parties": list(parties),
-        "journeys": [
-            {
-                "origin": origin,
-                "destination": destination,
-                "departure_date": out.isoformat(),
-                **window,
-            },
-            {
-                "origin": destination,
-                "destination": origin,
-                "departure_date": back.isoformat(),
-                **window,
-            },
-        ],
-    }
-
-
-def one_stay(
-    city: str,
-    check_in: date,
-    check_out: date,
-    rooms: int | None,
-    parties: tuple[str, ...] = ("Anna",),
-) -> dict:
-    """The stays entry of a call of `request_trip`: the parties named, Anna's by default."""
-    return {
-        "parties": list(parties),
-        "city": city,
-        "check_in": check_in.isoformat(),
-        "check_out": check_out.isoformat(),
-        "rooms": rooms,
-    }
 
 
 def soft_everything(amount: str) -> list[dict]:

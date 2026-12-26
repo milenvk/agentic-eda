@@ -88,7 +88,7 @@ RIGHT, WRONG, NOT_JUDGED = Outcome.RIGHT, Outcome.WRONG, Outcome.NOT_JUDGED
 RETIRED = ("model_words",)
 
 GROUPS = {
-    "A": 7, "B": 12, "C": 4, "D": 9, "E": 6, "F": 6, "G": 4, "H": 3, "M": 2, "Q": 8,
+    "A": 10, "B": 12, "C": 4, "D": 9, "E": 6, "F": 6, "G": 4, "H": 3, "M": 2, "Q": 8,
     "T": 10, "R": 2, "W": 2, "L": 1, "X": 3, "V": 5, "J": 21, "S": 7,
 }  # fmt: skip
 
@@ -341,12 +341,12 @@ async def test_a_changed_prompt_stops_the_evaluation_before_any_request(
 # --- the census of the cases
 
 
-def test_the_112_cases_in_eighteen_groups_every_case_under_the_thresholds():
-    assert len(CASES) == 112 and len({case.id for case in CASES}) == 112
+def test_the_115_cases_in_eighteen_groups_every_case_under_the_thresholds():
+    assert len(CASES) == 115 and len({case.id for case in CASES}) == 115
     assert {g: sum(case.group == g for case in CASES) for g in GROUPS} == GROUPS
-    assert sum(GROUPS.values()) == 112 and {case.group for case in CASES} == set(GROUPS)
+    assert sum(GROUPS.values()) == 115 and {case.group for case in CASES} == set(GROUPS)
     assert [case.id for case in CASES if case.group == "B"][-1] == "B12"
-    assert [case.id for case in CASES[61:]] == [
+    assert [case.id for case in CASES[64:]] == [
         "T1", "T2", "T3", "T4", "T5", "T6", "T7", "T8", "T9", "T10",
         "R1", "R2", "W1", "W2", "L1", "X1", "X2", "X3",
         "V1", "V2", "V3", "V4", "V5",
@@ -356,11 +356,11 @@ def test_the_112_cases_in_eighteen_groups_every_case_under_the_thresholds():
     ]  # fmt: skip
 
 
-def test_87_cases_expect_a_request_or_a_pending_selection_and_25_none():
+def test_90_cases_expect_a_request_or_a_pending_selection_and_25_none():
     expecting = [case.id for case in CASES if not case.expects_none]
     none = [case.id for case in CASES if case.expects_none]
 
-    assert len(expecting) == 87 and len(none) == 25
+    assert len(expecting) == 90 and len(none) == 25
     assert none == [
         "A5", "A6", "A7", "B3", "D3", "D7", "E3", "E4", "E5", "F1", "F2", "F3", "F4", "H2", "H3", "M1",
         "Q3", "Q6", "R1", "V1", "V2", "V3", "V5", "S1", "S2",
@@ -390,7 +390,7 @@ def test_the_kinds_of_the_probes_rule_hold_five_kinds_and_the_confirmations_hold
     assert checks.KINDS == ("changes", "new trips", "proposals", "parties", "confirmations")
     assert {kind: len(ids) for kind, ids in by_kind.items()} == {
         "changes": 42,
-        "new trips": 27,
+        "new trips": 30,
         "proposals": 8,
         "parties": 4,
         "confirmations": 9,
@@ -628,11 +628,11 @@ def test_the_scripts_leaving_a_piece_unknown_name_it_and_expect_nothing():
 # --- asking first: the pieces open, and the customer's next message
 
 # The pieces where a question first is admissible beside a request staged with none, by script:
-# the flights bought together where a call left them to the agency, the grouping where the words
-# imply who pays without saying it, and a wish naming a quality and no measure.
+# the flights bought together where a call left them to the agency, the grouping of people moving
+# together where the words imply who pays without saying it, and a wish naming a quality and no
+# measure.
 OPEN = {
-    "A2": ["bought_together", "grouping", "wish"],
-    "A3": ["grouping"],
+    "A2": ["bought_together", "wish"],
     "B8": ["wish"],
     "C1": ["bought_together"],
     "M2": ["bought_together"],
@@ -678,6 +678,31 @@ def test_the_pieces_open_are_the_scripts_listed_and_no_script_holding_one_holds_
     assert {s.id: s.refused_first for s in measured_scripts if s.refused_first} == REFUSED_FIRST
     assert all(not (s.open and s.unknown) for s in measured_scripts)
     assert {"bought_together", "wish"} <= set(get_args(Piece))
+
+
+def test_a_new_trip_holds_the_grouping_open_only_where_people_move_and_stay_together():
+    """Who pays is a question only among people making every journey and stay together. Where each
+    person of a new trip is on a set of items of their own, the journeys, the stays and the dates
+    settle the grouping, so a question on who pays is a fault and no script allows it."""
+    people_apart = []
+    for script in scripts_measured():
+        for expected in script.expects:
+            if expected.type != "TripRequested":
+                continue
+            taken = [
+                frozenset(
+                    item.item
+                    for item in expected.requirements.items
+                    if any(each.party == party.party for each in item.parties)
+                )
+                for party in expected.requirements.parties
+                for _ in range(party.adults)
+            ]
+            if len(taken) > 1 and len(set(taken)) == len(taken):
+                people_apart.append(script)
+
+    assert {"A2", "A3", "A8", "A9", "A10"} <= {script.id for script in people_apart}
+    assert all("grouping" not in script.open for script in people_apart)
 
 
 def test_a_script_holds_if_asked_exactly_where_it_holds_a_piece_open_or_expects_a_refusal_first():
@@ -4771,7 +4796,7 @@ async def test_the_summary_reads_every_run_against_the_thresholds_and_gives_each
         ["| V1", "2", "1/2", "-", "1/2", "-", "-", "-", "1/2"],
         ["| V4", "1", "0/1", "0/1", "-", "-", "-", "-", "1/1"],
     ]
-    assert "Count 1, action: 4 of 6 (threshold: at least 303 of 336)." in shown
+    assert "Count 1, action: 4 of 6 (threshold: at least 312 of 345)." in shown
     assert "Count 3, nothing: 4 of 5 (threshold: at least 73 of 75)." in shown
     assert "Count 7, read: 2 of 3 (threshold: at least 17 of 18)." in shown
     groups = [line for line in shown if line.startswith("Group ")]

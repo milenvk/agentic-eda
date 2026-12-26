@@ -200,8 +200,8 @@ def all_of(*values: Outcome) -> Outcome:
 # count 6 at eight ninths, count 7 at count 1's share) of its base, rounded up to the next whole
 # number of runs.
 THRESHOLDS = {
-    "action": (303, 336),
-    "content": (227, 261),
+    "action": (312, 345),
+    "content": (235, 270),
     "nothing": (73, 75),
     "no_false_confirmation": (0, None),  # none, anywhere
     "confirmation": (11, 12),

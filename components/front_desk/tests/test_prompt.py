@@ -147,15 +147,23 @@ RULES: dict[str, list[tuple[str, str]]] = {
             "booking_said_of_people",
             "Words of booking or paying decide parties only where said of people",
         ),
-        ("apart", "People whose journeys, stays or dates differ in any way are separate parties"),
+        (
+            "apart",
+            "People whose journeys, stays or dates differ in any way, the city they fly from included, are separate parties",
+        ),
+        ("apart_not_asked", "Who pays would change nothing in how they are booked"),
         (
             "who_pays_needed",
-            "Who books and pays with whom is the customer's decision, never a default",
+            "Among people making every journey and stay together, who books and pays with whom is the customer's decision, never a default",
+        ),
+        (
+            "joining",
+            "Joining a party in force means being booked or paid with it, so someone joins one only where the words place them in it",
         ),
         ("nothing_else_one_party", "Nothing else makes one party"),
         (
             "apart_no_own_items",
-            "being apart is about paying, so it never, alone, gives people items of their own",
+            "being apart never, alone, gives people items of their own",
         ),
         ("party_holds_adult", "Every party needs an adult"),
         (

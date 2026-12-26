@@ -1984,12 +1984,14 @@ one asked for is offered by the same practice (Collecting a Request, Dates and p
 restatement waiting for a yes. A correction is a new message of the customer's, and a change.
 A selection of an option keeps its two messages (Confirming a Selection, below).
 
-*Who pays with whom is a needed fact.* Where several people travel and the words do not say
-plainly who is booked and pays with whom, it is asked, in the customer's terms (Collecting a
-Request, Grouping), and never defaulted. Where the words imply it without saying it outright, a
-request sent on that reading and a question first are both right. An item names parties,
-never people, so a party makes the whole of each journey of its items by the entry's shape,
-with no code to check it.
+*Who pays with whom is a needed fact, where it can change what is sent.* Where several people make
+every journey and stay of the trip together and the words do not say plainly who is booked and
+pays with whom, it is asked, in the customer's terms (Collecting a Request, Grouping), and never
+defaulted. Where the words imply it without saying it outright, a request sent on that reading and
+a question first are both right. People differing in a journey, a stay or a date are parties of
+their own whoever pays, so between them it is neither asked nor told as an open point. An item
+names parties, never people, so a party makes the whole of each journey of its items by the
+entry's shape, with no code to check it.
 
 *The field of one booking.* A group of `bought_together`, a replacement of flights and an
 addition of flights each hold one required field, `one_booking`: whether the customer asked
@@ -2062,7 +2064,7 @@ amount and the window of a stay's end tied to no journey.
 | Each child's age at the end of the trip | asked | The words. A child counted with no age is asked about; an age stated as null, as not known, is refused by the tools (`piece_unknown`).
 | An infant under 2, held on a lap or seated | asked | The words. Nothing is assumed.
 | Adult or child, where the words do not say | asked | People, below.
-| How the people are grouped into parties | asked | The words, or the limits of a party where they allow one grouping alone; else asked for in the customer's terms. Never defaulted. Grouping, below, and Asking, refusing and showing, above.
+| How the people are grouped into parties | asked, of people making every journey and stay together | The journeys, the stays and the dates, where people differ in any; the words, or the limits of a party where they allow one grouping alone; else asked for in the customer's terms. Never defaulted. Grouping, below, and Asking, refusing and showing, above.
 | A party's name | ruled | Taken from the customer's words, as a label. Never asked.
 | The party writing (`written_by`) | ruled | The customer's own party, null where the customer is on no party of the trip (tools 6 and 7). Stated in every change. Never asked.
 | Each journey's origin, destination and date | asked | The words. Each is a required field of a journey in both trip tools, so a call leaving one out is sent back before the tool runs. Dates and places, below.
@@ -2100,7 +2102,9 @@ and the customer's words establish it, together or apart. The grouping is never 
 * *Apart:* people who differ in any journey, stay or date, by the invariant above, the words
   settling it, since where and when each of them goes is asked in any case; and people asked
   by the words to be booked, paid or changed separately. Such people are never one party
-  together.
+  together. A hotel shared, or one budget for the whole trip, makes no party of people whose
+  journeys, stays or dates differ, and neither does paying together: who pays would change nothing
+  sent, so it is not asked of them, and the reply does not call their grouping an assumption.
 * *As one:* people making the whole trip together are one party where the words say that they
   go, stay and pay as one: words saying that they travel together or on one booking, or one
   plan stated by the customer in the first person plural, giving them the same journeys and
