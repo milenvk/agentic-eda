@@ -442,8 +442,9 @@ async def test_the_frame_is_the_routes_entry_and_a_row_of_a_hidden_kind_is_sent_
 
 
 def test_every_kind_of_the_front_desks_is_shown_or_hidden_by_the_channels_one_table():
-    """The channel's table, a second copy of the Front Desk's kinds kept by hand, since the
-    channel imports no class of the Front Desk's: three kinds shown, one hidden."""
+    """The channel's table, its own copy of the Front Desk's kinds, kept by hand as the SMS
+    channel's is, since a channel imports no class of the Front Desk's: three kinds shown, one
+    hidden."""
     assert served.SHOWN == {"customer", "agent", "record"} and served.HIDDEN == {"run"}
     assert served.entry({"seq": 4, "kind": "run", "content": ""}) is None
 

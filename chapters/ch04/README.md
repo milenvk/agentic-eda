@@ -1,7 +1,8 @@
 # Chapter 4: Conversational Channels, Polyglot Contexts, and External Boundaries
 
-A customer plans a trip in the web chat. The chat channel is a thin edge: it publishes each of
-the customer's messages as an event and carries the stored entries of the chat back on a socket. The
+A customer plans a trip in the web chat, and may go on by SMS. A channel is a thin edge: it
+publishes each of the customer's messages as an event and carries the stored entries of its own
+back, the chat channel on a socket and the SMS channel as texts to the customer's phone. The
 Front Desk, an agent on PydanticAI, has no route of the customer's at all. It answers each
 message in two activations: the first stores the message with no model and publishes
 `customer.MessageReceived`, and the second, on that event of its own, runs the model's
@@ -11,11 +12,12 @@ the booking context publishes one of booking's typed requests, written by the to
 the trip read in TripsView, so the Booking agent of chapter 3 reads no conversation and runs
 unchanged. A selection is restated by code and confirmed by the customer's next message, on a
 pending selection set, sent and ended by code alone, each change told in a record. Booking's
-facts come back to the customer under their own types, each told on the chat by code's own
-text.
+facts come back to the customer under their own types, each told by code's own text on the
+channel of the reply that sent the request.
 
 Components in play: Kafka, PostgreSQL, the chat channel
-([components/chat_channel](../../components/chat_channel)) on `http://localhost:8000`, the
+([components/chat_channel](../../components/chat_channel)) on `http://localhost:8000`, the SMS
+channel ([components/sms_channel](../../components/sms_channel)) on `http://localhost:8003`, the
 Front Desk ([components/front_desk](../../components/front_desk)) with its customers and their
 messages in the state store, TripsView ([components/trips_view](../../components/trips_view))
 reading the Booking agent's trips, chapter 3's Booking agent and Planner with the two
@@ -33,10 +35,18 @@ Where to read the code, in the chapter's order:
   sent among them), and a marker for each request sent, from a table of its own; and
   [live_relay.py](../../components/chat_channel/chat_channel/live_relay.py), the port carrying
   a message's `seq` to each replica holding a socket of the customer.
+- [sms_channel/app.py](../../components/sms_channel/sms_channel/app.py): the webhook for a text
+  of a customer's phone, with its answer to an unknown number, and the sending of an entry;
+  [rendering.py](../../components/sms_channel/sms_channel/rendering.py), an entry's text
+  written from the stored row's fields by the channel's own tables; and
+  [segments.py](../../components/sms_channel/sms_channel/segments.py), a text split into
+  segments of up to 160 characters.
 - [front_desk/app.py](../../components/front_desk/front_desk/app.py): the one activator, its
   declarations, and the two stores of one journal, the customers and their messages.
 - [front_desk/turns.py](../../components/front_desk/front_desk/turns.py): the handler, a
-  message stored, a message answered, and a fact of another context told.
+  message stored, a message answered, and a fact of another context told, with the two tables
+  of the channels: the channel of each customer's event, and the event announcing an entry on
+  each channel.
 - [front_desk/agent.py](../../components/front_desk/front_desk/agent.py): the agent and its
   twelve tools, each tool sending a request answering in fields; with
   [requirements.py](../../components/front_desk/front_desk/requirements.py), the
@@ -127,9 +137,9 @@ name of the component writing it, and every event appears as a card.
 ### Terminal 1: start the system and watch
 
 Build and start the stack: Kafka, PostgreSQL, the two preparation steps, the chat channel, the
-Front Desk, TripsView, the Booking agent, the Planner, the two simulators, and the audit
-consumer. The first run builds ten images and can take several minutes; later runs reuse the
-build cache:
+SMS channel, the Front Desk, TripsView, the Booking agent, the Planner, the two simulators, and
+the audit consumer. The first run builds eleven images and can take several minutes; later runs
+reuse the build cache:
 
 ```sh
 docker compose up -d --build
@@ -140,18 +150,18 @@ anything:
 
 ```sh
 docker compose --profile demo logs -f demo demo-parties demo-redelivered \
-    demo-other-trip chat-channel front-desk booking-agent planner audit-consumer
+    demo-other-trip chat-channel sms-channel front-desk booking-agent planner audit-consumer
 ```
 
 Wait for `BookingAgent is subscribed and waiting for events` and the same line from
-`PlannerAgent`, `FrontDesk`, `ChatChannel` and `AuditConsumer` before the first act. Kafka's
-routine fresh-start reports, explained in chapter 1's README, may precede them. On a fresh
-broker a `Topic log not found in cluster metadata` line may also follow the first RECEIVED card,
-when the first report of a received event creates the `log` topic. It is routine, like the
-others. An act started before the five lines appear stops at its time limit, saying where it
-stopped: a component reads only what is published after it first subscribes, so the act's first
-message never reaches the Front Desk, and running the act again once the five lines appear is
-enough.
+`PlannerAgent`, `FrontDesk`, `ChatChannel`, `SmsChannel` and `AuditConsumer` before the first
+act. Kafka's routine fresh-start reports, explained in chapter 1's README, may precede them. On
+a fresh broker a `Topic log not found in cluster metadata` line may also follow the first
+RECEIVED card, when the first report of a received event creates the `log` topic. It is routine,
+like the others. An act started before the six lines appear stops at its time limit, saying
+where it stopped: a component reads only what is published after it first subscribes, so the
+act's first message never reaches the Front Desk, and running the act again once the six lines
+appear is enough.
 
 The audit consumer subscribes to whole contexts in this chapter, one prefix subscription a
 context, such as `booking.*`: the compose file names the five contexts holding an event type
@@ -434,6 +444,40 @@ neither stored nor shown. An entry of a kind with no element on the page is writ
 browser's console and not shown, and the demo's scripts stop on one with an error naming its
 kind.
 
+## A conversation by SMS
+
+The Front Desk holds one conversation with each customer, across the two channels, and each
+channel shows its own entries alone. Open `http://localhost:8003/feed` for a mock handset with
+Anna's phone, and `http://localhost:8003/feed?phone=%2B14155550102` for David's. No SMS gateway
+stands behind the channel, so its log is the sending: a line of `sms-channel-1` for each segment,
+such as `sent to +14155550101 from 'Travel Agency front desk': '1/2 ...'`. A text of up to 160
+characters is one segment, and a longer one is split between words, each segment numbered. A
+record comes from a sender of its own, `Travel Agency records`, with another desk's text in
+quotation marks and a wish not met after `Not met:`. A request sent by the turn is one line
+under the front desk's words, after `--`: `Sent: a change of trip K7M2QX (booking desk)`.
+
+A text of a phone held by no customer gets the webhook's fixed answer and leaves no event and no
+stored message. The channel logs one line, with the last two digits of the number alone: `a text
+of a number of no customer, ending in 99, is refused`. To see it, send one from the second
+terminal:
+
+```sh
+curl -s http://localhost:8003/webhooks/sms -H 'Content-Type: application/json' \
+    -d '{"message_id": "sms-1", "from_phone": "+14155550199", "text": "Hello"}'
+```
+
+One rule chooses the channel of each entry. A turn answers every waiting message in one reply, on
+the channel of the newest of them, and a fact is told on the channel of the reply in its own
+workflow. So a trip proposed in the chat and then changed by SMS has the change's proposal by
+SMS, while the chat keeps the first one (a change sent before the first proposal may differ: see
+[What the design does not do](#what-the-design-does-not-do)). A choice restated by SMS may be
+confirmed in the chat while it is still held (any later entry of the agency ends it): the
+pending selection is the customer's, not the channel's. Two effects are visible on the chat
+page. Where a chat message is answered by a turn whose newest message is an SMS, the page shows
+no reply to it, and its typing line stays on until the next entry of the chat. And where a
+choice restated in the chat is passed on or ended by a text, the page keeps showing its
+question, and a later yes there finds nothing waiting.
+
 ## Two more paths, in the application gate
 
 A change after an approval reopens the trip, and the customer chooses again: the application
@@ -469,22 +513,35 @@ weighs cost and time against each other.
   nothing was sent.
 - **A "yes" sent in the moment between the record of the choice awaiting being saved and being
   shown** still confirms. A choice is sent only for a message stored after its record, its
-  `seq` above the record's, and received at the chat channel after the record was saved. The
-  order of storing is exact; the two times come from two clocks, the chat channel's and the
-  Front Desk's, so a "yes" typed while the restating turn runs is judged by clocks that may
-  differ.
+  `seq` above the record's, and received at its channel after the record was saved. The order of
+  storing is exact; the two times come from two clocks, the channel's and the Front Desk's, so a
+  "yes" typed while the restating turn runs is judged by clocks that may differ. A text is
+  received when its gateway hands it over, so a "yes" texted before the choice was restated and
+  handed over late confirms too.
 - **A choice, a rejection and a suggestion taken bind only a list shown before the messages
   answered,** by the rule and the two clocks of the yes, so a message sent in the moment between
   a list being saved and being shown still binds it. A list held by `TripsView` and not yet
   recorded by the Front Desk is not checked, and the model's question on which proposal is meant
   covers it.
+- **A change sent while the trip is still being planned may have its proposal told on the other
+  channel.** A proposal carries the correlation id of the last plan answer awaited. Where the change
+  leaves some plan of the earlier request awaited, as a new budget for the whole trip does, that
+  answer may be the earlier request's, and the proposal is told where that request was answered: a
+  change texted before the first proposal of a trip opened in the chat is answered by SMS, and its
+  proposal may come in the chat. Where the earlier request had no reply of the Front Desk, as for
+  a trip opened by a script, that proposal is told on no channel, and the customer hears of it by
+  asking.
+- **Two texts may arrive in the other order.** The SMS channel sends in the order of the events,
+  and two entries stored at almost the same moment, a reply and a fact, may be announced the other
+  way around. The chat page and the mock handset order the entries by `seq`.
 - **A question between the choice and the yes costs a round.** Any entry of the agency after
   the record of the choice awaiting ends the choice, a reply to a question among them, so the
   customer names the option again. The record of its ending tells the customer so.
 - **A message stored with its `customer.MessageReceived` lost** after the commit stays
   stored and unanswered until the customer's next message: the delivery again finds the
-  message handled, and no turn runs for it, so the next message's turn answers both. Until a page loads the stored entries again, the
-  message is absent from the customer's other open pages.
+  message handled, and no turn runs for it, so the next message's turn answers both. Until a
+  page loads the stored entries again, a chat message is absent from the customer's other open
+  pages; a text is shown by the mock handset all the same, since its page reads the stored rows.
   Chapter 8's outbox closes the wait.
 - **A request lost after its marker or its record is stored** still shows as passed on. A
   turn's entries are stored, then its requests published, so a request lost between the two
@@ -636,7 +693,7 @@ list shows it whole, even one run earlier.
 Act 3's message, published twice under one id, is one bubble with a `×2` mark, and its two
 receptions by the Front Desk are one arrow with a `×2` mark.
 
-The Booking agent, the Planner, the Front Desk, the chat channel, and the demo scripts carry
+The Booking agent, the Planner, the Front Desk, the two channels, and the demo scripts carry
 `REPORT_RECEIVED_EVENTS: "1"` in `compose.yaml`: each event received by them is reported on the
 `log` topic, so the dashboard draws them as receivers. The audit consumer carries no such
 setting and is not drawn. The dashboard shows the five contexts of `AUDIT_CONTEXTS`, named
@@ -718,8 +775,9 @@ repository's root; it takes a few minutes, most of them the first build:
 
 The gate is a Compose project of its own, `scenarios`, and removes its containers and volumes
 when it ends, so the demo stack and its data are left alone. Its tests stand in for the
-customer at the chat channel's routes: three walks of the design, each premise resting on a
-price checked on the trips of two years of days; a trip of nine flights, stated in one call and
+customer at the routes of the two channels: four walks of the design, one of them a trip opened
+in the chat and changed by SMS, each premise resting on a price checked on the trips of two
+years of days; a trip of nine flights, stated in one call and
 split by the tool into two flights items, both planned; what happens around a turn, such as a
 message stored before its turn's model is asked, a message delivered twice, and the answers of
 the two components not built yet; a backlog of messages published while the Front Desk is
@@ -744,7 +802,7 @@ answers. After each phase it checks that no message and no fact was lost or told
   ```
 - **An act stops at its time limit.** The act prints where it stopped: the messages sent, the
   trip and proposals of the run, and the agency's last message. Look at the `front-desk-1` and
-  `booking-agent-1` lines in the stream. An act started before the five subscribed lines, and
+  `booking-agent-1` lines in the stream. An act started before the six subscribed lines, and
   a slow model, both end so; the agents go on, and the audit record holds the rest.
 - **An act stops at its cap of twelve messages.** The customer's model kept writing without
   reaching the act's end. Run the act again; a model other than the one measured may need

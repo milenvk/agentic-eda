@@ -2,7 +2,8 @@
 
 `desk` runs the app's own activator on an in-memory broker and journal, with Anna and David
 seeded by the preparation step's own function and the view of the messages set as the app's
-lifespan sets it, and the model turn left out, for the tests of storing and telling.
+lifespan sets it, and with no model: a turn stores its reply alone, on whose channel a fact is
+told. `storing` runs the same with the turn left out whole, for the tests of storing.
 `talking` runs the same with the model turn, its model the scripted one and its `TripsView`
 the stand-in. One `Clock` stands for the Front Desk's clock and times every event published
 by a test. `provider` serves the scripted model on a port of this machine, `silent` stands in
@@ -34,7 +35,7 @@ from agentic_eda.memory_state_view import InMemoryStateView
 from agentic_eda.publishing import publish_fact
 from front_desk import app as served
 from front_desk import prepare, turns
-from travel_agency.events.customer import ChatCustomerSent
+from travel_agency.events.customer import ChatCustomerSent, SmsCustomerSent
 from trips_stand_in import TripsViewStandIn
 
 SOURCE = "FrontDesk"
@@ -109,6 +110,18 @@ class Desk:
         )
         attributes = {"time": (at or self.clock.now()).isoformat(), "correlationid": id}
         return await publish_fact(self.broker, "ChatChannel", fact, attributes, id=id)
+
+    async def text(
+        self, customer_id: int, text: str, id: str, at: datetime | None = None
+    ) -> WireEvent:
+        """A customer's text, published as the SMS channel publishes it: as `say`, from the phone
+        of the stored `Customer`."""
+        (customer, _) = await self.customer(customer_id)
+        fact = SmsCustomerSent(
+            customer_id=customer_id, message_id=id, from_phone=customer["phone"], text=text
+        )
+        attributes = {"time": (at or self.clock.now()).isoformat(), "correlationid": id}
+        return await publish_fact(self.broker, "SmsChannel", fact, attributes, id=id)
 
     async def tell(self, fact: EventContract, id: str, correlation: str) -> WireEvent:
         """A fact of another context, published in the workflow named by `correlation`."""
@@ -189,14 +202,45 @@ async def running(monkeypatch, journal: InMemoryJournal):
 
 
 async def left_out(activation, request) -> None:
-    """The model turn of a test of storing or telling: it answers nothing and stores nothing."""
+    """The model turn of a test of storing: it answers nothing and stores nothing."""
     activation.answer(eda.Nothing(reason="the model turn is left out of this test"))
+
+
+REPLY = "The desks have your request."  # the words of a turn with no model
+
+
+async def replied(activation, request) -> None:
+    """The model turn of a test of telling, with no model asked: the turn's reply alone, its
+    `agent` entry, on its message's channel and under its workflow, as a turn stores it."""
+    activation.state.answered_seq = request.seq
+    turns.stage(
+        activation,
+        turn=request.seq,
+        channel=request.channel,
+        direction="outbound",
+        correlation_id=turns.correlation_of(request),
+        created_at=turns.now(),
+        kind="agent",
+        content=REPLY,
+        sent=[],
+        answers=[request.seq],
+    )
+    activation.answer(*turns.announced_all(activation))
 
 
 @pytest.fixture
 async def desk(monkeypatch, journal):
+    """The Front Desk with no model: each stored message is answered by `replied`, so a fact of
+    its workflow finds the reply telling its channel."""
+    monkeypatch.setattr(turns, "turn", replied)
+    async with running(monkeypatch, journal) as running_desk:
+        yield running_desk
+
+
+@pytest.fixture
+async def storing(monkeypatch, journal):
     """The Front Desk with the model turn left out: the handling of a stored message answers
-    `eda.Nothing`, so a test of storing or telling reads no reply."""
+    `eda.Nothing`, so a test of storing reads no reply."""
     monkeypatch.setattr(turns, "turn", left_out)
     async with running(monkeypatch, journal) as running_desk:
         yield running_desk

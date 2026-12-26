@@ -22,7 +22,7 @@ case "${1:-}" in
 esac
 project=scenarios
 compose=(docker compose -p "$project" -f compose.yaml -f "$model")
-components=(booking-agent planner front-desk chat-channel trips-view audit-consumer)
+components=(booking-agent planner front-desk chat-channel sms-channel trips-view audit-consumer)
 if [ "$model" = compose.scripted.yaml ]; then
     components+=(scripted-llm)
 fi
@@ -109,9 +109,10 @@ wait_until_subscribed booking-agent BookingAgent
 wait_until_subscribed planner PlannerAgent
 wait_until_subscribed front-desk FrontDesk
 wait_until_subscribed chat-channel ChatChannel
+wait_until_subscribed sms-channel SmsChannel
 wait_until_subscribed audit-consumer AuditConsumer
 
-echo "== Walks 1, 5 and 6 of design 07, and their premises on the trips of two years of days"
+echo "== Walks 1, 5 and 6 of design 07 and Walk 2's change by SMS, and the premises on the trips of two years of days"
 phase walks
 nothing_lost
 

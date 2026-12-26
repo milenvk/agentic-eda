@@ -1,8 +1,9 @@
 """The Front Desk's handler: one coroutine, dispatching on the class of the event activating it.
 
-- A customer's chat message is stored, as a `customer` entry with the next `seq`, and answered
-  by `MessageReceived`, so that the message is in the store before any model runs. An event
-  whose `time` is missing or holds no offset is a poison pill: it fails the same way on every
+- A customer's message, on the chat or by SMS, is stored, as a `customer` entry with the next
+  `seq` on the channel of its event's class (`STORED_ON`), and answered by `MessageReceived`, so
+  that the message is in the store before any model runs. An event whose `time` is missing or
+  holds no offset is a poison pill: it fails the same way on every
   delivery.
 - `MessageReceived` is handled by the model turn: every message of the customer stored and
   not yet answered is answered with the view of its window (`history.view`), the model's real
@@ -11,19 +12,23 @@
   one `run` entry, hidden from the customer, then the model's words as an `agent` entry holding one
   `sent` item for each request staged by a staging tool, then the record of what was sent for each
   new trip and each change staged, and the one line of a suggestion taken reopening an approved
-  trip (`shown.py`), followed by the requests themselves. Each
-  customer-facing entry is announced by its own `ChatFrontDeskSent`. At the limit of model requests,
+  trip (`shown.py`), followed by the requests themselves. Every entry of the turn is on the
+  channel of the newest message answered, where the customer is, whatever the channels of the
+  others. Each customer-facing entry is announced by an event of its own, by its channel
+  (`ANNOUNCED`): `ChatFrontDeskSent` or `SmsFrontDeskSent`. At the limit of model requests,
   and where the route refuses a request of the turn as a request, the turn's one entry of its own is
   the record of the turn failed, and no `run` entry is stored. No code reads the model's words: the
   channel marks each request from its `sent` item, and code writes what a new trip or a change
   holds from the staging tool's answer. An event naming a `seq` with no stored message, or an entry
   of the Front Desk, is a poison pill; one naming a message stored beyond the window's read fails
   plainly, and is delivered again.
-- A fact of another context is told on the channel of the customer's message starting its
-  workflow, found by the routing lookup, as one record of the fact received and its
-  `*FrontDeskSent` event. A workflow started by no stored message (a trip opened by a script),
-  or on email or SMS, the two channels of Chapter 5 (`NOT_TOLD`), is told on no channel, and one
-  started on a channel named nowhere raises.
+- A fact of another context is told on the channel of the Front Desk's own reply in the fact's
+  workflow, the `agent` entry of the turn sending the request, found by the routing lookup, as one
+  record of the fact received and its `*FrontDeskSent` event. A fact of a workflow with no such
+  entry (a trip opened by a script) is told on no channel.
+
+A channel with no event announcing an entry (email, until Chapter 5) raises, in a turn and in the
+telling of a fact (`channel_of`).
 
 An entry of a customer-facing kind (`messages.CUSTOMER_FACING`) ends a pending selection set by
 an earlier activation, in the one function staging entries (`stage`): the record of its ending
@@ -36,6 +41,7 @@ is the id the activation gives the fact before its publishing (`Activation.ids_o
 activator's own rule, so it names the event published.
 """
 
+from collections.abc import Callable
 from datetime import UTC, date, datetime
 
 from agentic_eda import eda
@@ -45,9 +51,12 @@ from agentic_eda.contracts import EventContract
 from agentic_eda import envelope
 from agentic_eda.state_view import StateView
 from travel_agency.events.customer import (
+    Channel,
     ChatCustomerSent,
     ChatFrontDeskSent,
     MessageReceived,
+    SmsCustomerSent,
+    SmsFrontDeskSent,
 )
 
 from . import adapter, agent, history, notifications, records, selection, shown
@@ -66,20 +75,57 @@ class Opened:
 opened = Opened()
 
 
-# Chapter 5's two channels: in Chapter 4 a fact of a workflow started by a message on either is
-# told on no channel, and answered `Nothing`. Chat is told, and any other channel raises.
-NOT_TOLD = frozenset({"email", "sms"})
-
-
 def now() -> datetime:
     """The Front Desk's clock, by name, so a test can stand in for it."""
     return datetime.now(UTC)
 
 
+# The channel of a customer's message, by the class of its event.
+STORED_ON: dict[type[EventContract], Channel] = {
+    ChatCustomerSent: "chat",
+    SmsCustomerSent: "sms",
+}
+
+
+def on_chat(entry: Message, customer: Customer) -> ChatFrontDeskSent:
+    return ChatFrontDeskSent(
+        customer_id=entry.customer_id, seq=entry.seq, text=entry.content, kind=entry.kind
+    )
+
+
+def by_sms(entry: Message, customer: Customer) -> SmsFrontDeskSent:
+    return SmsFrontDeskSent(
+        customer_id=entry.customer_id,
+        seq=entry.seq,
+        to_phone=customer.phone,
+        text=entry.content,
+        kind=entry.kind,
+    )
+
+
+# The event announcing a customer-facing entry, by the entry's channel, built from the entry and
+# its customer.
+ANNOUNCED: dict[Channel, Callable[[Message, Customer], EventContract]] = {
+    "chat": on_chat,
+    "sms": by_sms,
+}
+
+
+def channel_of(row: dict) -> Channel:
+    """The channel of a stored row, for the entries told where it stands: the newest message
+    answered by a turn, or the reply of a fact's workflow. A channel with no event announcing an
+    entry raises, before a model is asked for a reply reaching nobody."""
+    channel = row["channel"]
+    if channel not in ANNOUNCED:
+        raise ValueError(f"no event announces an entry on the channel {channel!r}")
+    return channel
+
+
 async def handle(request: EventContract) -> None:
-    """The activation of each class consumed, each named: the customer's message, the event of
-    its storing, and each fact told (`notifications.DESKS`). Any other class raises."""
-    if isinstance(request, ChatCustomerSent):
+    """The activation of each class consumed, each named: a customer's message on each channel
+    (`STORED_ON`), the event of its storing, and each fact told (`notifications.DESKS`). Any other
+    class raises."""
+    if type(request) in STORED_ON:
         store(eda.activation(), request)
     elif isinstance(request, MessageReceived):
         await turn(eda.activation(), request)
@@ -91,7 +137,7 @@ async def handle(request: EventContract) -> None:
 
 async def turn(activation: Activation, request: MessageReceived) -> None:
     """The model turn triggered by the stored message `request.seq`, answering every message of
-    the customer not yet answered, in one reply.
+    the customer not yet answered, in one reply, on the channel of the newest of them.
 
     A message at or below the `Customer`'s answered mark was answered by an earlier turn: its
     activation answers `Nothing`, with no model call, no row and no event. Otherwise the turn reads
@@ -99,17 +145,19 @@ async def turn(activation: Activation, request: MessageReceived) -> None:
     runs, and the log before them. A message sent while the turn runs is stored when the turn ends,
     since the customer's events run one after another, and the next turn answers it. The turn runs
     the model on the window's view (`history.view`) with the day of the newest message answered and
-    the customer's name, and stages its entries, each taking the next `seq`, all with the activating
-    event's correlation id, as the activator gives it to every event of the turn, the activating
-    message's `seq` as their turn (`turn`), and the one time read after the turn's last model
-    request, read again on a rerun; its closing entry, its words or the record of the turn failed,
-    names the messages answered (`answers`), and it sets the answered mark to the newest of them, in
-    the same commit. The selection loaded may be sent only where every message answered came after
-    its record. The records of the pending selection come first (`selection.close`): a choice passed
-    on names the request's id, and a choice set in this turn is recorded as the `Customer`'s pending
-    selection with the `seq` of its record. Then the turn's calls are stored as made in its `run`
-    entry (none for a turn with no call), each call naming the records written from it and the later
-    call replacing its request, and the model's words as the `agent` entry, with one `sent` item for
+    the customer's name, and stages its entries, each taking the next `seq`, all on the channel of
+    that message (a waiting message of another channel gets no entry on its own) and all with the
+    activating event's correlation id, as the activator gives it to every event of the turn, the
+    activating message's `seq` as their turn (`turn`), and the one time read after the turn's
+    last model request, read again on a rerun; its closing entry, its words or the record of the
+    turn failed, names the messages answered (`answers`), and it sets the answered mark to the
+    newest of them, in the same commit. The selection loaded may be sent only where every
+    message answered came after its record. The records of the pending selection come first
+    (`selection.close`): a choice passed on names the request's id, and a choice set in this
+    turn is recorded as the `Customer`'s pending selection with the `seq` of its record. Then
+    the turn's calls are stored as made in its `run` entry (none for a turn with no call), each
+    call naming the records written from it and the later call replacing its request, and the
+    model's words as the `agent` entry, with one `sent` item for
     each request staged by a staging tool, in the order of the calls; then, in the same order, the
     record of what was sent for each new trip and change staged, and for a suggestion taken
     reopening an approved trip, from the staging tool's content (`shown.record`). At the limit of
@@ -133,6 +181,7 @@ async def turn(activation: Activation, request: MessageReceived) -> None:
     except LookupError as missing:
         raise PoisonPill(f"{activation.event.type} {activation.event.id}: {missing}") from missing
     newest = window.unanswered[-1]
+    channel = channel_of(newest)
     viewed = history.view(window.rows, frozenset(agent.tools.tools))
     held = await selection.loaded(opened.messages, customer, earliest_of(window.unanswered))
     turn_deps = agent.Turn(
@@ -150,7 +199,7 @@ async def turn(activation: Activation, request: MessageReceived) -> None:
     ran = await agent.converse(turn_deps, viewed)
     customer.answered_seq = newest["seq"]
     answers = [message["seq"] for message in window.unanswered]
-    told = {"channel": "chat", "direction": "outbound", "correlation_id": correlation_of(request)}
+    told = {"channel": channel, "direction": "outbound", "correlation_id": correlation_of(request)}
     told["turn"] = request.seq  # the activating message names the turn on each of its rows
     told["created_at"] = now()  # one reading for the turn's entries, after its last request
     if ran.failed:  # at the limit, or a request refused by the route as a request
@@ -196,17 +245,11 @@ def earliest_of(messages: list[dict]) -> dict:
     return {"seq": messages[0]["seq"], "created_at": earliest["created_at"]}
 
 
-def announced(entry: Message) -> ChatFrontDeskSent:
-    """The event announcing a customer-facing entry stored on chat."""
-    return ChatFrontDeskSent(
-        customer_id=entry.customer_id, seq=entry.seq, text=entry.content, kind=entry.kind
-    )
-
-
-def announced_all(activation: Activation) -> list[ChatFrontDeskSent]:
-    """The events announcing each customer-facing entry staged by the activation, in order."""
+def announced_all(activation: Activation) -> list[EventContract]:
+    """The events announcing each customer-facing entry staged by the activation, in order, each
+    by its entry's channel."""
     return [
-        announced(entry)
+        ANNOUNCED[entry.channel](entry, activation.state)
         for entry in activation.staged
         if isinstance(entry, Message) and entry.kind in CUSTOMER_FACING
     ]
@@ -217,11 +260,11 @@ def day_of(message: dict) -> date:
     return datetime.fromisoformat(message["created_at"]).astimezone(UTC).date()
 
 
-def store(activation: Activation, request: ChatCustomerSent) -> None:
-    """The customer's message, stored with the next `seq`, the event's `time` as stamped by the
-    chat channel, and the event's correlation id; then `MessageReceived`. An event whose
-    `time` is missing or holds no offset is a poison pill, since no message is stored without
-    the moment of its sending."""
+def store(activation: Activation, request: EventContract) -> None:
+    """The customer's message, stored with the next `seq` on the channel of its event's class,
+    the event's `time` as stamped by that channel, and the event's correlation id; then
+    `MessageReceived`, naming the channel. An event whose `time` is missing or holds no offset
+    is a poison pill, since no message is stored without the moment of its sending."""
     time = request.attributes_.time
     if time is None or time.utcoffset() is None:
         event = activation.event
@@ -229,7 +272,7 @@ def store(activation: Activation, request: ChatCustomerSent) -> None:
     message = stage(
         activation,
         turn=None,
-        channel="chat",
+        channel=STORED_ON[type(request)],
         direction="inbound",
         kind="customer",
         content=request.text,
@@ -242,26 +285,22 @@ def store(activation: Activation, request: ChatCustomerSent) -> None:
 
 
 async def tell(activation: Activation, fact: EventContract) -> None:
-    """The fact told on the channel of the customer's message starting its workflow, in a record
-    naming the event consumed."""
+    """The fact told on the channel of the Front Desk's reply in its workflow, in a record naming
+    the event consumed: the outcome of a request is told where the customer was told that the
+    request was sent. A workflow with no reply is told on no channel."""
     customer: Customer = activation.state
     correlation_id = correlation_of(fact)
-    started = await history.routing(opened.messages, customer.customer_id, correlation_id)
-    if started is None:
-        reason = f"no stored message started workflow {correlation_id}"
+    replied = await history.routing(opened.messages, customer.customer_id, correlation_id)
+    if replied is None:
+        reason = f"no reply of the Front Desk stands in workflow {correlation_id}"
         activation.answer(eda.Nothing(reason=reason))
         return
-    channel = started["channel"]
-    if channel in NOT_TOLD:
-        activation.answer(eda.Nothing(reason=f"no {channel} channel in Chapter 4"))
-        return
-    if channel != "chat":
-        raise ValueError(f"workflow {correlation_id} started on a channel named nowhere: {channel}")
+    channel = channel_of(replied)
     record = records.fact_received(fact, activation.event.id)
     stage(
         activation,
         turn=None,
-        channel="chat",
+        channel=channel,
         direction="outbound",
         correlation_id=correlation_id,
         created_at=now(),

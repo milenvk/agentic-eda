@@ -2,8 +2,9 @@
 earlier entries read on the model's asking, and the view of the window as the model reads it
 (design 06, What a model turn answers and reads).
 
-The routing lookup finds the customer's own message starting a workflow, so that a fact of the
-workflow is told on that message's channel.
+The routing lookup finds the Front Desk's own reply in a workflow, so that a fact of the workflow
+is told on that reply's channel: the requester keeps the correlation id of its request with what
+it needs on the answer's return.
 
 A turn answers every message of the customer not yet answered: each above the `Customer`'s
 answered mark, up to the newest stored when the turn runs. A message sent while a turn runs is
@@ -158,12 +159,14 @@ Shown = Said | Response | Results
 
 
 async def routing(view: StateView, customer_id: int, correlation_id: str) -> dict | None:
-    """The customer's inbound message of the workflow, or None where the workflow started with
-    no stored message (a trip opened by a script). The Front Desk's own entries of a workflow
-    hold its correlation id too, and one of them may be a mail sent beside a chat reply, so the
-    lookup reads inbound messages alone."""
+    """The Front Desk's reply in the workflow, its `agent` entry, or None where the workflow holds
+    none (a trip opened by a script). A turn stages its requests under the correlation id of its
+    activating event and stores its entries with it, and a turn staging a request always stores
+    its `agent` entry: the entry found is the reply of the turn sending the request. The
+    customer's message of the workflow is no guide, since one turn answers messages of several
+    channels, on the channel of the newest."""
     found = await view.find(
-        customer_id=customer_id, correlation_id=correlation_id, direction="inbound", last=1
+        customer_id=customer_id, correlation_id=correlation_id, kind="agent", last=1
     )
     return found[0] if found else None
 

@@ -68,6 +68,7 @@ PREPARED_BY = {
     "trips-view": "booking-agent-prepare",
     "front-desk": "front-desk-prepare",
     "chat-channel": "front-desk-prepare",
+    "sms-channel": "front-desk-prepare",
 }
 # The model's service in each file, waited for by an agent in place of the other.
 MODELS = {"ollama", "ollama-gpu", "scripted-llm"}
@@ -120,11 +121,12 @@ def test_one_replica_of_each_component(path):
         assert "scale" not in service, name
 
 
-def test_the_chat_channel_and_the_dashboard_alone_publish_a_host_port():
+def test_the_two_channels_and_the_dashboard_alone_publish_a_host_port():
     services = services_of(CHAPTER / "compose.yaml")
     published = {name: service["ports"] for name, service in services.items() if "ports" in service}
     assert published == {
         "chat-channel": ["8000:8000"],
+        "sms-channel": ["8003:8000"],
         "event-dashboard": ["127.0.0.1:8088:8000"],
     }
 
@@ -241,7 +243,7 @@ def test_the_chapters_own_tests_import_litellm_with_no_network():
 
 # Every service opening the broker and drawn as a receiver on the dashboard. The audit consumer
 # and the dashboard open the broker too, and are left without the setting: neither is drawn.
-REPORTING = ["booking-agent", "planner", "front-desk", "chat-channel", *ACTS]
+REPORTING = ["booking-agent", "planner", "front-desk", "chat-channel", "sms-channel", *ACTS]
 NOT_REPORTING = ["audit-consumer", "event-dashboard"]
 
 
@@ -345,5 +347,6 @@ def test_the_demos_put_the_scripted_model_in_place_of_each_model_and_read_no_env
 
 def test_the_demos_are_a_project_of_their_own_and_publish_no_host_port():
     assert DEMOS["name"] == "ch04-demos"
-    assert DEMOS["services"]["chat-channel"]["ports"] == []  # emptied with `!reset`
+    for channel in ("chat-channel", "sms-channel"):
+        assert DEMOS["services"][channel]["ports"] == [], channel  # emptied with `!reset`
     assert not any(service.get("ports") for service in DEMOS["services"].values())

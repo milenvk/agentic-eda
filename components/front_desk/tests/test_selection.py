@@ -1125,7 +1125,8 @@ async def answered(seq: int, *calls: dict, at_the_limit: bool = False) -> None:
 
 
 async def told(fact) -> None:
-    """A fact of another desk, in the workflow of Anna's first message."""
+    """A fact of another desk, in the workflow of Anna's first message, answered by a turn before
+    the walk's first step: the fact is told on the channel of that reply."""
     fact.attributes_ = SimpleNamespace(correlationid="m-1", id="fact")
     await Run.activated(fact, lambda activation: turns.tell(activation, fact))
 
@@ -1288,7 +1289,7 @@ async def test_after_every_prefix_of_every_sequence_of_five_steps_the_state_hold
     monkeypatch.setattr(agent, "converse", Run.converse)
     monkeypatch.setattr(turns, "now", lambda: Run.branch.now())
     Run.branch = Branch(customer=SEEDED[0].model_copy(deep=True))
-    await stored("Lisbon in March, please.")
+    await answered(await stored("Lisbon in March, please."))
     root = Run.branch
     counted: list = []
     Run.branch = root.copy()
@@ -1952,13 +1953,18 @@ def test_each_kind_of_request_staged_by_a_tool_is_marked_from_its_class_and_type
 
 
 def test_every_kind_of_request_produced_by_the_front_desk_has_a_marker_or_a_record():
-    """The requests declared by the app's activator, its own chat events and `Nothing` left
-    out, are the kinds marked by a `sent` item, and the selection, told by its record."""
+    """The requests declared by the app's activator, its own events of the conversation and
+    `Nothing` left out, are the kinds marked by a `sent` item, and the selection, told by its
+    record."""
     from agentic_eda.contracts import Nothing
     from front_desk import app as served
-    from travel_agency.events.customer import ChatFrontDeskSent, MessageReceived
+    from travel_agency.events.customer import (
+        ChatFrontDeskSent,
+        MessageReceived,
+        SmsFrontDeskSent,
+    )
 
-    own = {MessageReceived, ChatFrontDeskSent, Nothing}
+    own = {MessageReceived, ChatFrontDeskSent, SmsFrontDeskSent, Nothing}
     requests = set(served.activator._produced) - own
     marked = {type(request) for request, _ in KINDS_MARKED}
     assert requests == marked | {OptionSelectionRequested}

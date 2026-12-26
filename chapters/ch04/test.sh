@@ -23,12 +23,14 @@ suites=(
     tests-trips-view-on-booking
     tests-chat-channel
     tests-chat-channel-postgres
+    tests-sms-channel
+    tests-sms-channel-postgres
     tests-front-desk
     tests-front-desk-postgres
     tests-chapter
 )
 
-# Four suites start the database, and one of them TripsView beside it; stop them however
+# Five suites start the database, and one of them TripsView beside it; stop them however
 # the run ends.
 tmp_judge="$(mktemp -d)"
 trap 'rm -rf "${tmp_judge}"; docker compose -f compose.tests.yaml down --volumes --remove-orphans' EXIT

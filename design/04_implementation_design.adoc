@@ -45,7 +45,8 @@ measuring a run.
   classes per context, `events/planning.py` and `events/booking.py` through ch 3), the value
   objects every context shares, defined beside the event classes using them, one rule over the
   booking contract's classes read by two components (`stay_links.py`, below), the characters
-  allowed in a customer's message on every channel (`characters.py`, below), and from ch 13
+  allowed in a customer's message on every channel (`characters.py`, below), a channel's reading
+  of the Front Desk's events and stored entries (`conversation.py`, below), and from ch 13
   the registry of the components' public keys. It is the domain map's shared
   kernel as code and nothing else.
 * **`supplier_world`, the suppliers' shared world** (`lib/supplier_world/`, distributed as
@@ -80,15 +81,19 @@ The application's code has a line of its own, between what its components share 
 one component keeps. `travel_agency` holds only what two or more
 components must agree on to talk to each other: the event classes and the value objects
 inside them, the event-type constants, the two notations of a trip's identity
-(`travel_agency.reference`), and the key registry. Two rules join them. The first is the link rule of a
-stay's ends (`travel_agency.stay_links`), plain functions over the booking contract's
+(`travel_agency.reference`), and the key registry. Three rules join them. The first is the link
+rule of a stay's ends (`travel_agency.stay_links`), plain functions over the booking contract's
 classes, read by the Booking agent, lining up a stay's dates with its journeys, and by the
 Front Desk, refusing a stay stating a window of its own at an end tied to a journey before
 the request is sent. Two copies of the rule would drift apart, and the Front Desk imports
 nothing of the Booking agent, so the one function stands in the library.
 The second is the rule of the characters allowed in a customer's message
-(`travel_agency.characters`), one rule for every channel, read by `ChatChannel` from ch 4: a
-channel imports nothing of another channel, and a copy in each would drift apart in the same way.
+(`travel_agency.characters`), one rule for every channel, read by `ChatChannel` and `SmsChannel`
+from ch 4: a channel imports nothing of another channel, and a copy in each would drift apart in
+the same way. The third is a channel's reading of the Front Desk's events and stored entries
+(`travel_agency.conversation`): an event of the customer context, read tolerantly, and of a
+stored entry the parts of a record and the requests sent by a turn, validated against the values
+declared by the customer context's contracts. The same two channels use it, for the same reason.
 Everything a component needs only for itself lives in that component's directory: its
 aggregate and the aggregate's operations (the Booking agent's Trip, in
 `components/booking_agent/booking_agent/trip.py`), its prompts, its graph or agent tree, its
@@ -97,9 +102,9 @@ import this module to exchange events with this one? If yes it is shared; if no 
 component's, and putting it in `travel_agency` would publish an implementation detail as if
 it were a contract. An event class is the contract; the model behind it is not. A stored
 state is its owner's as well: a component reading another's stored state through `StateView`
-reads plain values, as `ChatChannel` reads the Front Desk's `Customer` and `Message`, or
-declares reading classes of its own, proved by a suite against the owner's code, as
-`TripsView` reads the Booking agent's `Trip`, and imports no class of the owner.
+reads plain values, as `ChatChannel` and `SmsChannel` read the Front Desk's `Customer` and
+`Message`, or declares reading classes of its own, proved by a suite against the owner's code,
+as `TripsView` reads the Booking agent's `Trip`, and imports no class of the owner.
 
 The dependency runs one way. `travel_agency` and every component import `agentic_eda`, and
 `agentic_eda` imports neither. The rule is kept by construction, not by review: the
@@ -354,10 +359,10 @@ only SQL written in a component.
   read of a turn's window: the rows up to the first unanswered message, at most the cap on rows, and
   every row after it, the window then cut at a message of the customer,
   `06_customer_relations.adoc`, What a model turn answers and reads;
-  `find(customer_id=..., correlation_id=..., direction="inbound", last=1)`,
-  the customer's message that started a workflow). Powers the Booking agent's reading of its plans (ch 3; the view shows
-  committed plans only, so a plan staged by the reading activation is handed to it
-  directly), `TripsView` (`STATE_STORE_SCHEMA=booking`), the Front Desk's reading of its
+  `find(customer_id=..., correlation_id=..., kind="agent", last=1)`,
+  the Front Desk's own reply in a workflow). Powers the Booking agent's reading of its plans (ch
+  3; the view shows committed plans only, so a plan staged by the reading activation is handed
+  to it directly), `TripsView` (`STATE_STORE_SCHEMA=booking`), the Front Desk's reading of its
   messages, and the channels'
   `CustomerDirectory` (`STATE_STORE_SCHEMA=customer`), the last two with zero broker subscriptions and zero
   writes.
@@ -983,7 +988,8 @@ model an adapter concern. The activator owns five things.
    build or another component, an inbound event's data and a state's stored document alike, by
    one reading function, and a class is strict where its own component builds it. A component
    reading an event outside its activator reads it by the same function, as the chat channel
-   reads `customer.MessageReceived` and `customer.ChatFrontDeskSent`. A record of a
+   reads `customer.MessageReceived` and `customer.ChatFrontDeskSent`, and the SMS channel
+   `customer.SmsFrontDeskSent`, both through `travel_agency.conversation`. A record of a
    component's own declares `extra="forbid"` too where a change removes one of its fields, as the
    Booking agent's `Trip` and `Brief`, the Planner's graph state and the Front Desk's
    `Customer` do. A script or a test validating an event's data
@@ -2888,10 +2894,10 @@ sent no context size, and a proposing request is cut with no error.
   time), so the durability act's kill window does not depend on the reader's model speed.
   Components get the same narration for free: the Kafka adapter logs a card for every event
   published or received (the `EventBroker` logger, INFO), so `docker compose logs <component>`
-  shows that component's side of the conversation. Once `ChatChannel` and `FrontDesk` open in
-  ch 4, every walkthrough still runs strictly from scripts without requiring manual browser clicks:
-  multi-turn interactive acts drive `ChatChannel`'s (and from ch 5 `WebPortal`'s,
-  `EmailChannel`'s, and `SmsChannel`'s) HTTP and WebSocket endpoints with a bounded,
+  shows that component's side of the conversation. Once `ChatChannel`, `SmsChannel` and
+  `FrontDesk` open in ch 4, every walkthrough still runs strictly from scripts without requiring
+  manual browser clicks: multi-turn interactive acts drive `ChatChannel`'s (and from ch 5
+  `WebPortal`'s and `EmailChannel`'s) HTTP and WebSocket endpoints with a bounded,
   goal-prompted LLM customer script (`max_turns` capped, adapting naturally to clarifications and
   dynamic option rankings, and foreshadowing ch 12's user-simulator evaluation pattern), while
   traffic-spike, replay, and fault-injection acts send deterministic pre-seeded inputs so local Ollama
@@ -3152,7 +3158,7 @@ the project. The model is the one difference between the two modes, in a file of
 `compose.scripted.yaml` adds the scripted model and each agent's model settings, and
 `compose.real.yaml` includes the shared Ollama fragment with the repository's `.env`, as the
 chapter's file does. The tests
-stand in for the customer at the chat channel's HTTP routes, and publish through the port only
+stand in for the customer at the HTTP routes of the two channels, and publish through the port only
 where a test needs a delivery repeated under one id, an event of the record delivered again, a
 trip opened by a script, or an answer of a component not built yet (in Chapter 4,
 `DestinationInspirationAgent`'s and `SupportAdapter`'s, each under its request's correlation
@@ -3160,28 +3166,32 @@ id). They load the scripted model's rules, and read their outcomes from the audi
 stores, TripsView, and the scripted model's record of requests. The topics keep the default
 count of partitions (`KAFKA_NUM_PARTITIONS` unset).
 
-One test module a walk, for the walks built so far: Walks 1, 5, and 6
-(`test_walk_1_one_trip_in_one_chat.py`, `test_walk_5_two_parties_and_flexible_dates.py`,
-`test_walk_6_a_trip_that_does_not_fit.py`). Walks 2 to 4 need components of later chapters
+One test module a walk, for the walks built so far: Walks 1, 5, and 6, and Walk 2's change by
+SMS (`test_walk_1_one_trip_in_one_chat.py`, `test_walk_2_a_trip_changed_by_sms.py`,
+`test_walk_5_two_parties_and_flexible_dates.py`, `test_walk_6_a_trip_that_does_not_fit.py`). The
+rest of Walk 2, and Walks 3 and 4, need components of later chapters
 and have no module yet. A walk resting on a price states its
-amount with a margin, and `test_the_walks_amounts.py` reads each walk's premise on the trips of
-104 weekly days from the day of the run, from the simulators' public answers; Walks 5 and 6
-assert theirs again on the plans of their own runs.
+amount with a margin, and `test_the_walks_amounts.py` reads the premises of Walks 1, 5, and 6 on
+the trips of 104 weekly days from the day of the run, from the simulators' public answers; Walks
+5 and 6 assert theirs again on the plans of their own runs.
 
 `scenarios/test.sh` runs its phases in order, one marker each, with `nothing_lost` after each
 step from `walks` on: every customer's message stored once and answered once, every fact of a
-stored message's workflow told once, every `seq` once with no gap, and every message's row at
+workflow holding a reply told once and on the reply's channel, every entry of a turn on the
+channel of the newest message answered, every `seq` once with no gap, and every message's row at
 version 1.
 
 * `compose`: the gate's compose file against the latest chapter's, before any component starts.
-* `walks`: Walks 1, 5, and 6, and their premises on the trips of two years of days.
+* `walks`: Walks 1, 5, and 6, and Walk 2's change by SMS, with the premises resting on a price
+  read on the trips of two years of days.
 * `long_trip`: a trip of nine flights stated in one call, split by the tool into two flights
   items, both planned.
 * `around`: what happens around a turn of the Front Desk, such as a message stored before its
   turn's model is asked, a message delivered twice, a trip opened by a script, a selection
   naming another customer's proposal, and the answers of the two components not built yet.
 * `backlog_opened`, `backlog_published`, `backlog_answered`: messages published while the
-  script holds the Front Desk stopped, answered by one turn once it runs again.
+  script holds the Front Desk stopped, answered by one turn once it runs again, those of the
+  chat and a text after them in one reply by SMS.
 * `stale_opened`, `stale_sent`, `stale_settled`: two changes composed from one revision while
   the script holds the Booking agent stopped; the first accepted, the second refused as stale.
 * `failing`, last: a Front Desk model answering nothing, the message kept and the event

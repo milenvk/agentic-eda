@@ -5,8 +5,14 @@ return."""
 import unicodedata
 
 import pytest
+from pydantic import TypeAdapter, ValidationError
 
-from travel_agency.characters import ALLOWED_CATEGORIES, ALLOWED_CONTROLS, allowed_characters
+from travel_agency.characters import (
+    ALLOWED_CATEGORIES,
+    ALLOWED_CONTROLS,
+    Typed,
+    allowed_characters,
+)
 
 # The thirty general categories of the Unicode standard, and the two refused in a message.
 CATEGORIES = {
@@ -42,3 +48,12 @@ def test_the_rule_names_each_character_refused_a_surrogate_among_them():
     for character in refused:
         with pytest.raises(ValueError, match=f"U\\+{ord(character):04X}"):
             allowed_characters(f"Lisbon {character} in May")
+
+
+def test_a_field_typed_is_filled_and_holds_allowed_characters_alone():
+    typed = TypeAdapter(Typed)
+    assert typed.validate_python("Lisbon\nin May") == "Lisbon\nin May"
+    with pytest.raises(ValidationError, match="at least 1 character"):
+        typed.validate_python("")
+    with pytest.raises(ValidationError, match="U\\+0000"):
+        typed.validate_python("Lisbon \x00")

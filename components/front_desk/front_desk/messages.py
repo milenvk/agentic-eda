@@ -124,7 +124,7 @@ class SentRequest(BaseModel):
     """A request sent by a staging tool of the turn, as fields of the turn's `agent` entry: the
     channel writes its marker from them. No free text: every value is an enumerated value, a
     reference, or the published event's type and id. The values of `desk` and `request` are the
-    customer context's (`SENT_TO`), read by the chat channel too."""
+    customer context's (`SENT_TO`), read by each channel too."""
 
     desk: Desk
     request: RequestSent

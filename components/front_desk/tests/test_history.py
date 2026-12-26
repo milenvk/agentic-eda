@@ -1,6 +1,6 @@
 """Reading the stored entries (design 06, What a model turn answers and reads), with no framework:
 
-- the routing lookup finds the inbound message of a workflow;
+- the routing lookup finds the Front Desk's own reply in a workflow;
 - the window of a turn holds every message of the customer not yet answered (above the
   `Customer`'s answered mark), the eight messages of the customer before the first of them, and
   every entry between and after, under a cap on rows; it opens on a message of the customer, and
@@ -118,19 +118,26 @@ async def stored(*rows: dict) -> InMemoryStateView:
 # --- the routing lookup
 
 
-async def test_the_routing_lookup_finds_the_inbound_message_of_the_workflow():
+async def test_the_routing_lookup_finds_the_front_desks_own_reply_in_the_workflow():
+    """The reply alone: neither the message starting the workflow, nor the turn's calls, nor a
+    fact told in it already. A workflow of a message alone holds none, and nor does another
+    customer's."""
+    flow = {"correlation_id": "flow-1"}
     view = await stored(
-        row(1, "customer", correlation_id="flow-1"),
-        row(1, "customer", correlation_id="flow-1", customer_id=DAVID),
-        words(2) | {"correlation_id": "flow-1"},
-        row(3, "customer", correlation_id="flow-2"),
+        said(1) | flow | {"channel": "sms"},
+        run(2, step(call("list_trips", "{}"))) | flow,
+        words(3) | flow,
+        record(4, "fact_received", "Your trip is open.") | flow,
+        said(5) | {"correlation_id": "flow-2"},
+        said(1) | flow | {"customer_id": DAVID},
     )
 
     found = await history.routing(view, ANNA, "flow-1")
 
-    assert (found["customer_id"], found["seq"], found["direction"]) == (ANNA, 1, "inbound")
+    assert (found["customer_id"], found["seq"], found["channel"]) == (ANNA, 3, "chat")
+    assert await history.routing(view, ANNA, "flow-2") is None
     assert await history.routing(view, ANNA, "flow-9") is None
-    assert await history.routing(view, DAVID, "flow-2") is None
+    assert await history.routing(view, DAVID, "flow-1") is None
 
 
 # --- the window

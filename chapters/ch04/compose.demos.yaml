@@ -114,6 +114,12 @@ services:
       service: chat-channel
     ports: !reset []  # reached inside the project alone
 
+  sms-channel:
+    extends:
+      file: compose.yaml
+      service: sms-channel
+    ports: !reset []  # reached inside the project alone
+
   audit-consumer:
     extends:
       file: compose.yaml

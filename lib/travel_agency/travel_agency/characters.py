@@ -1,6 +1,9 @@
 """The characters allowed in a customer's message, one rule for every channel."""
 
 import unicodedata
+from typing import Annotated
+
+from pydantic import AfterValidator, Field
 
 # The characters of a customer's message: those of every Unicode general category but the
 # controls (Cc) and the surrogates (Cs), and of the controls the tab, the line feed and the
@@ -29,3 +32,8 @@ def allowed_characters(value: str) -> str:
         if category not in ALLOWED_CATEGORIES and character not in ALLOWED_CONTROLS:
             raise ValueError(f"U+{ord(character):04X}, of the category {category}, is not allowed")
     return value
+
+
+# A field typed by a customer or generated beside their words: filled, and of allowed characters
+# alone.
+Typed = Annotated[str, Field(min_length=1), AfterValidator(allowed_characters)]

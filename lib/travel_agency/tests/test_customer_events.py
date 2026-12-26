@@ -13,11 +13,33 @@ from travel_agency.events.customer import (
     ChatCustomerSent,
     ChatFrontDeskSent,
     MessageReceived,
+    SmsCustomerSent,
+    SmsFrontDeskSent,
 )
 
 SENT = {"customer_id": 7, "client_msg_id": "c-1", "text": "Two weeks in Lisbon in May."}
 RECEIVED = {"customer_id": 7, "seq": 3, "channel": "chat"}
 FRONT_DESK = {"customer_id": 7, "seq": 4, "text": "Which dates suit you?"}
+TEXTED = {
+    "customer_id": 7,
+    "message_id": "m-1",
+    "from_phone": "+14155550101",
+    "text": "And a hotel near the river.",
+}
+TEXTED_BACK = {
+    "customer_id": 7,
+    "seq": 6,
+    "to_phone": "+14155550101",
+    "text": "The booking desk has it.",
+    "kind": "agent",
+}
+CONTRACTS = [
+    (ChatCustomerSent, SENT),
+    (SmsCustomerSent, TEXTED),
+    (MessageReceived, RECEIVED),
+    (ChatFrontDeskSent, FRONT_DESK),
+    (SmsFrontDeskSent, TEXTED_BACK),
+]
 
 
 def fields_of(cls) -> dict[str, object]:
@@ -28,31 +50,30 @@ def fields_of(cls) -> dict[str, object]:
     }
 
 
-def test_the_customer_context_has_exactly_its_three_events():
+def test_the_customer_context_has_exactly_its_five_events():
     declared = {
         cls
         for cls in vars(customer).values()
         if isinstance(cls, type) and cls.__module__ == customer.__name__
     }
-    assert declared == {ChatCustomerSent, MessageReceived, ChatFrontDeskSent}
+    assert declared == {cls for cls, _ in CONTRACTS}
 
 
 @pytest.mark.parametrize(
     "cls, event_type",
     [
         (ChatCustomerSent, event_types.CHAT_CUSTOMER_SENT),
+        (SmsCustomerSent, event_types.SMS_CUSTOMER_SENT),
         (MessageReceived, event_types.MESSAGE_RECEIVED),
         (ChatFrontDeskSent, event_types.CHAT_FRONT_DESK_SENT),
+        (SmsFrontDeskSent, event_types.SMS_FRONT_DESK_SENT),
     ],
 )
 def test_each_contract_is_bound_to_its_type_in_the_customer_context(cls, event_type):
     assert binding_of(cls).type == event_type == f"customer.{cls.__name__}"
 
 
-@pytest.mark.parametrize(
-    "cls, fields",
-    [(ChatCustomerSent, SENT), (MessageReceived, RECEIVED), (ChatFrontDeskSent, FRONT_DESK)],
-)
+@pytest.mark.parametrize("cls, fields", CONTRACTS)
 def test_every_message_of_one_customer_is_keyed_by_the_customer(cls, fields):
     assert binding_of(cls).order_per == "customer_id"
     assert key_of(cls(**fields)) == "7"
@@ -61,6 +82,16 @@ def test_every_message_of_one_customer_is_keyed_by_the_customer(cls, fields):
 def test_a_customers_message_holds_the_customer_the_pages_own_id_and_the_words():
     assert fields_of(ChatCustomerSent) == {"customer_id": int, "client_msg_id": str, "text": str}
     assert data_of(ChatCustomerSent(**SENT)) == SENT
+
+
+def test_a_text_holds_the_customer_the_gateways_own_id_the_phone_and_the_words():
+    assert fields_of(SmsCustomerSent) == {
+        "customer_id": int,
+        "message_id": str,
+        "from_phone": str,
+        "text": str,
+    }
+    assert data_of(SmsCustomerSent(**TEXTED)) == TEXTED
 
 
 def test_the_storing_of_a_message_holds_no_text_only_its_place_in_the_conversation_and_its_channel():
@@ -88,6 +119,21 @@ def test_a_message_of_the_front_desk_holds_the_customer_its_place_the_text_and_i
         assert data_of(ChatFrontDeskSent(**held)) == held
 
 
+def test_a_text_of_the_front_desk_holds_the_phone_too_and_always_its_kind():
+    assert fields_of(SmsFrontDeskSent) == {
+        "customer_id": int,
+        "seq": int,
+        "to_phone": str,
+        "text": str,
+        "kind": Literal["agent", "record"],
+    }
+    for kind in ("agent", "record"):
+        held = {**TEXTED_BACK, "kind": kind}
+        assert data_of(SmsFrontDeskSent(**held)) == held
+    with pytest.raises(ValidationError):
+        SmsFrontDeskSent(**{**TEXTED_BACK, "kind": "run"})
+
+
 def test_an_entry_published_before_its_kind_still_validates_and_names_none():
     """The field is additive: an event published before it holds no kind, and its data leaves
     the field out where it is None."""
@@ -97,10 +143,7 @@ def test_an_entry_published_before_its_kind_still_validates_and_names_none():
         ChatFrontDeskSent(**FRONT_DESK, kind="run")
 
 
-@pytest.mark.parametrize(
-    "cls, fields",
-    [(ChatCustomerSent, SENT), (MessageReceived, RECEIVED), (ChatFrontDeskSent, FRONT_DESK)],
-)
+@pytest.mark.parametrize("cls, fields", CONTRACTS)
 def test_every_field_is_required_and_none_has_a_default(cls, fields):
     optional = {name for name in fields_of(cls) if not cls.model_fields[name].is_required()}
     assert optional == ({"kind"} if cls is ChatFrontDeskSent else set())
@@ -119,8 +162,7 @@ def test_the_customer_is_a_number_and_a_message_is_text():
 
 def test_each_request_sent_has_one_desk_named_by_the_shared_values():
     """The values of a request sent and of its desk are the customer context's, read by the Front
-    Desk for its `sent` items and by the chat channel for its markers: each request has one
-    desk."""
+    Desk for its `sent` items and by each channel for its markers: each request has one desk."""
     assert set(customer.SENT_TO) == set(get_args(customer.RequestSent))
     assert set(customer.SENT_TO.values()) == set(get_args(customer.Desk))
     assert customer.SENT_TO == {

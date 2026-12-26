@@ -22,6 +22,8 @@ from travel_agency.events.customer import (
     ChatCustomerSent,
     ChatFrontDeskSent,
     MessageReceived,
+    SmsCustomerSent,
+    SmsFrontDeskSent,
 )
 from travel_agency.events.destination import InspirationRequested, SuggestionPackReady
 from travel_agency.events.support import SupportRequested, SupportTicketResolved
@@ -52,15 +54,16 @@ async def lifespan(app):
 
 app = FastAPI(title="Front Desk", lifespan=lifespan)
 
-# Everything event-driven about this component: the customer's chat messages, the Front Desk's
-# own event of a message stored, and the eight facts told to the customer, each under its own
-# context's type and key; the events of its answers; and its state, the Customer, seeded before
-# the Front Desk starts, with the messages created with it.
+# Everything event-driven about this component: a customer's message on each channel, the Front
+# Desk's own event of a message stored, and the eight facts told to the customer, each under its
+# own context's type and key; the events of its answers; and its state, the Customer, seeded
+# before the Front Desk starts, with the messages created with it.
 activator = eda.attach(
     app,
     turns.handle,
     consumes=eda.consumes(
         ChatCustomerSent,
+        SmsCustomerSent,
         MessageReceived,
         TripCreated,
         TripRequestRejected,
@@ -74,13 +77,14 @@ activator = eda.attach(
     produces=eda.produces(
         MessageReceived,
         ChatFrontDeskSent,
+        SmsFrontDeskSent,
         TripRequested,
         TripChangeRequested,
         OptionSelectionRequested,
         ProposalRejectionRequested,
         InspirationRequested,
         SupportRequested,
-        eda.Nothing,  # a fact of a workflow started by no stored message
+        eda.Nothing,  # a fact of a workflow with no reply of the Front Desk's
     ),
     state=eda.state(Customer, key="customer_id", read_only=False),
     created=eda.created(Message, table=MESSAGES),

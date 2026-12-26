@@ -194,8 +194,8 @@ def subject_of(fact: EventContract) -> dict:
 
 
 def fact_received(fact: EventContract, event_id: str) -> dict:
-    """The record of a fact of another desk told on the customer's channel, naming the event
-    consumed: its type, from the fact's class, and its id."""
+    """The record of a fact of another desk told on the channel of the Front Desk's reply in the
+    fact's workflow, naming the event consumed: its type, from the fact's class, and its id."""
     return written(
         "fact_received",
         notifications.told(fact),

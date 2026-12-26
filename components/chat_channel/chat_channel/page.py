@@ -7,7 +7,9 @@ through it. A message sent from the page shows at once, with no `seq` yet, after
 holding one. Its own frame, naming its `client_msg_id`, gives that element its `seq` and its
 place, and adds no second one; a load of the stored entries takes away an element still without
 a `seq`. A message sent from another open page of the customer arrives as a frame too. The line
-of a reply on its way is hidden by an entry of the front desk, and left by a customer's message.
+of a reply on its way is hidden by an entry of the front desk on the chat, and left by a customer's
+message. A chat message answered by SMS gets no entry on the chat, so its line stays until the next
+one.
 
 Each entry's element is chosen from its `kind` alone (`ELEMENTS`, one for each kind shown by the
 channel): the customer's words, the front desk's words, or a record. An entry of any other kind is

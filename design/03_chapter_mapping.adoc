@@ -177,8 +177,11 @@ chapter: a chapter's demonstration may follow a part of one, and this table says
 
 | 4
 | Workflow
-| W1 step 1 for chat; W3's inspiration path; S3 complete (the support request)
-| `ChatChannel` (Customer Relations edge app, HTTP + WebSocket over `LiveRelay`), `FrontDesk`
+| W1 step 1 for chat and SMS; W3's inspiration path; S3 complete (the support request)
+| `ChatChannel` (Customer Relations edge app, HTTP + WebSocket over `LiveRelay`), `SmsChannel`
+  (`customer.SmsCustomerSent` for registered E.164 numbers, synchronous rejection for unknown
+  numbers, 160-character greedy word-boundary splitter on `customer.SmsFrontDeskSent`, and a
+  mock handset page), `FrontDesk`
   (PydanticAI tool-using conversational agent over a `Model` of its own + LiteLLM, headless on
   `EventBroker`, one activator, writer of `Customer` and of each message as a state of its own
   created with it (the `messages` table), in PostgreSQL over one shared `Journal`, each
@@ -191,24 +194,26 @@ chapter: a chapter's demonstration may follow a part of one, and this table says
   stamped deterministically onto `destination.SuggestionPackReady` inside FastAPI + `eda.attach`,
   zero PDF/MinIO dependency yet), `SupportAdapter` and Support Desk AaaS sim (the first component
   not written as agency code)
-| `customer.ChatCustomerSent`, `customer.MessageReceived`, and
-  `customer.ChatFrontDeskSent`, `destination.InspirationRequested` and
-  `destination.SuggestionPackReady`, `support.SupportRequested` and
-  `support.SupportTicketResolved`, the Audit Consumer upgraded to context-prefix subscriptions
-  (`subscribe("<context>.*")`), one for each context named by the compose file's setting
-  `AUDIT_CONTEXTS` (the five contexts holding an event type in ch 4), per-context
-  `STATE_STORE_SCHEMA` isolation (`booking` vs
+| `customer.ChatCustomerSent`, `customer.SmsCustomerSent`, `customer.MessageReceived`,
+  `customer.ChatFrontDeskSent`, and `customer.SmsFrontDeskSent`,
+  `destination.InspirationRequested` and `destination.SuggestionPackReady`,
+  `support.SupportRequested` and `support.SupportTicketResolved`, the Audit Consumer upgraded to
+  context-prefix subscriptions (`subscribe("<context>.*")`), one for each context named by the
+  compose file's setting `AUDIT_CONTEXTS` (the five contexts holding an event type in ch 4),
+  per-context `STATE_STORE_SCHEMA` isolation (`booking` vs
   `customer`); no flag, prompt, or operation on `BookingAgent`, whose Trip answers the typed
   requests of `FrontDesk` with its own guards and refusals of ch 3; the multi-turn chat path
   end to end, in four acts, every act on dates counted from today, at least 21 weeks ahead
   and on the same days of the week, as are the dates of the gates
 | Headless conversational agent behind thin channel adapters (PydanticAI `FrontDesk` separated
-  from `ChatChannel`; greetings, guardrails, slot gathering, local policy FAQs, and
-  read-only `TripsView` `/mcp` lookups answered in one turn); a message stored by one
-  activation with no model and handled by a second, on the Front Desk's own
-  `customer.MessageReceived`, so the message is in the store before the model runs, and a
-  turn answers every message of the customer not yet answered, the activations of the others
-  answering nothing (an agent advancing by consuming its own event, the lesson taught here); typed requests published when crossing into `booking`,
+  from `ChatChannel` and `SmsChannel`, one conversation per customer across the two, each entry
+  stored with its channel and rendered by it from the entry's fields; greetings, guardrails,
+  slot gathering, local policy FAQs, and read-only `TripsView` `/mcp` lookups answered in one
+  turn); a message stored by one activation with no model and handled by a second, on the Front
+  Desk's own `customer.MessageReceived`, so the message is in the store before the model runs,
+  and a turn answers every message of the customer not yet answered, the activations of the
+  others answering nothing (an agent advancing by consuming its own event, the lesson taught
+  here); typed requests published when crossing into `booking`,
   `destination`, or `support` (the tools' Python fills the customer, converts the references,
   reads the revision, and composes whole requirements from the parts stated by the call, so
   the Booking agent reads no conversation); a trip named to the customer and to the model by its trip
@@ -220,7 +225,7 @@ chapter: a chapter's demonstration may follow a part of one, and this table says
   entries each of one author set by a field (the customer's words, the model's words with the
   fields of each request sent, a record written by code); delivery by
   subscription; each fact of another context consumed directly under its own key and told on
-  the channel of the customer's message that started its workflow, found by correlation id; the
+  the channel of the Front Desk's own reply in its workflow, found by correlation id; the
   customer, destination, and support
   contexts by the boundary test, polyglot capability growth on PydanticAI and CrewAI beside ADK
   and LangGraph, shared `_handlers_for` matching exact types and `"<context>.*"` on
@@ -235,7 +240,7 @@ chapter: a chapter's demonstration may follow a part of one, and this table says
 
 | 5
 | Component
-| W1 step 1 for portal, email, and SMS; the email perimeter in the channel (W2); uniform
+| W1 step 1 for portal and email; the email perimeter in the channel (W2); uniform
   two-replica scaling behind NGINX; the lanes under a traffic spike; a version conflict on one
   trip and its rerun
 | `WebPortal` (read-only `TripsView` REST; booking's typed requests published directly,
@@ -243,9 +248,7 @@ chapter: a chapter's demonstration may follow a part of one, and this table says
   `EmailChannel` + Mailpit (registered-sender admission at the
   webhook, automatic mail dropped by the `Auto-Submitted` header, the quoted reply chain
   removed by a splitter in code, `customer.EmailCustomerSent` published directly onto
-  `customer`, and SMTP egress on `customer.EmailFrontDeskSent`), `SmsChannel`
-  (`customer.SmsCustomerSent` for registered E.164 numbers, synchronous rejection for unknown
-  numbers, 160-character greedy word-boundary splitter on `customer.SmsFrontDeskSent`),
+  `customer`, and SMTP egress on `customer.EmailFrontDeskSent`),
   `nginx:alpine`
   reverse proxy (`compose/proxy.yaml` + `compose/nginx.conf`), the lanes demonstration (a traffic spike
   of plan requests into one Planner replica, every inference in flight, order kept per item, a
@@ -253,30 +256,30 @@ chapter: a chapter's demonstration may follow a part of one, and this table says
   request sent during the proposing turn, the refused commit and the rerun in the logs). No
   semantic router and no local model in this chapter
 | `EMAIL_OUTREACH_ENABLED=1` (the durable `EmailFrontDeskSent` copy beside a non-email
-  originating channel), `FrontDesk`'s two activations for an email or SMS message (announced, once
-  stored, by ch 4's `customer.MessageReceived`, its `channel` naming email or SMS), booking's typed requests from
+  originating channel), `FrontDesk`'s two activations for an email (announced, once stored, by
+  ch 4's `customer.MessageReceived`, its `channel` naming email), booking's typed requests from
   `WebPortal`, uniform `deploy.replicas: 2` across all 10
   active agency components behind `nginx:alpine`; per-key `Lanes`, `Watermark`, and
   `max_in_flight` demonstrated under a traffic spike and a mid-spike crash; the activator's
   rerun of a refused commit, shown with a customer's request during the proposing turn, on
   three partitions and two replicas
 | The channel perimeter in deterministic code, with no model (sender lookup, the
-  `Auto-Submitted` rule, quote removal), the same on email and SMS and contrasted with ch 4's
-  stateful conversational `FrontDesk`; order per key in the contract (`order_per` and `partitionkey`, `customer_id`,
-  `trip_id`, the trip and the item handed at the publish on planning's events (`order_by`),
-  `conversation_id`, and `ticket_id` vs `correlationid`) and across
-  competing replicas (`deploy.replicas: 2` per component group behind `nginx:alpine`; partition
-  count caps replicas), concurrency inside one consumer process (per-key `Lanes`, `Watermark`
-  offset commits, `max_in_flight` backpressure; client-side lanes on Kafka vs broker-serialized
-  keys on Pub/Sub and SQS FIFO, and Service Bus sessions with one session's messages handled
-  one at a time by the adapter); two patterns for a conflict on one aggregate, side by side
-  (the ordering key prevents one on inputs sharing a topic and a key, the chat messages of one
-  customer or the requests on one trip; the version check resolves one on an aggregate with
-  inputs on several topics or keys, the Trip with its answers keyed by the item and the
-  Customer with the facts told to it on their own topics, at the cost of a second model turn;
-  rekeying described as the remedy for heavy contention, with no example built), and the
-  rule keeping an effect behind its cause (a component that changes an aggregate acts on the
-  owner's facts and requests, never on a third party's event about the same subject)
+  `Auto-Submitted` rule, quote removal), the sender's lookup the same as on ch 4's SMS, and
+  contrasted with ch 4's stateful conversational `FrontDesk`; order per key in the contract
+  (`order_per` and `partitionkey`, `customer_id`, `trip_id`, the trip and the item handed at the
+  publish on planning's events (`order_by`), `conversation_id`, and `ticket_id` vs
+  `correlationid`) and across competing replicas (`deploy.replicas: 2` per component group
+  behind `nginx:alpine`; partition count caps replicas), concurrency inside one consumer process
+  (per-key `Lanes`, `Watermark` offset commits, `max_in_flight` backpressure; client-side lanes
+  on Kafka vs broker-serialized keys on Pub/Sub and SQS FIFO, and Service Bus sessions with one
+  session's messages handled one at a time by the adapter); two patterns for a conflict on one
+  aggregate, side by side (the ordering key prevents one on inputs sharing a topic and a key,
+  the messages of one customer on any channel or the requests on one trip; the version check
+  resolves one on an aggregate with inputs on several topics or keys, the Trip with its answers
+  keyed by the item and the Customer with the facts told to it on their own topics, at the cost
+  of a second model turn; rekeying described as the remedy for heavy contention, with no example
+  built), and the rule keeping an effect behind its cause (a component that changes an aggregate
+  acts on the owner's facts and requests, never on a third party's event about the same subject)
 
 | 6
 | Component

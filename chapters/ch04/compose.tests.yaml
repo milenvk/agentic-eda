@@ -147,6 +147,25 @@ services:
       postgres:
         condition: service_healthy
 
+  tests-sms-channel:
+    build:
+      context: ../..
+      dockerfile: components/sms_channel/Dockerfile
+    command: ["pytest", "tests", "-q"]
+
+  # The SMS channel's own lifespan and its views against a running database: every test marked
+  # `postgres`, and a skipped one fails the run.
+  tests-sms-channel-postgres:
+    build:
+      context: ../..
+      dockerfile: components/sms_channel/Dockerfile
+    environment:
+      STATE_STORE_URL: postgresql://agency:agency@postgres:5432/agency
+    command: ["pytest", "tests", "-m", "postgres", "-q"]
+    depends_on:
+      postgres:
+        condition: service_healthy
+
   tests-front-desk:
     build:
       context: ../..

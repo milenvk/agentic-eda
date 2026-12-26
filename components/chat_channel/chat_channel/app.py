@@ -35,11 +35,10 @@ import logging
 import os
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
-from typing import Annotated, Literal, get_args
+from typing import Literal, get_args
 
 from agentic_eda import connect, console
-from agentic_eda.broker import EventBroker, PoisonPill, WireEvent
-from agentic_eda.contracts import EventContract, read_tolerantly
+from agentic_eda.broker import EventBroker, WireEvent
 from agentic_eda.delivery import delivering
 from agentic_eda.publishing import derived_id, publish_fact
 from agentic_eda.state_view import StateView
@@ -47,20 +46,16 @@ from fastapi import FastAPI, HTTPException, Query, Request, WebSocket, status
 from fastapi.encoders import jsonable_encoder
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import HTMLResponse, Response
-from pydantic import AfterValidator, BaseModel, Field, ValidationError, model_validator
+from pydantic import BaseModel, ValidationError
 from starlette.websockets import WebSocketState
-from travel_agency.characters import allowed_characters
+from travel_agency.characters import Typed
+from travel_agency.conversation import Part, SentItem, parts_of, read, sent_of
 from travel_agency.event_types import CHAT_CUSTOMER_SENT, CHAT_FRONT_DESK_SENT, MESSAGE_RECEIVED
 from travel_agency.events.customer import (
-    SENT_TO,
     Channel,
     ChatCustomerSent,
     ChatFrontDeskSent,
-    Desk,
     MessageReceived,
-    RequestSent,
-    Source,
-    WishShown,
 )
 
 from . import page
@@ -105,9 +100,6 @@ def channel(customer_id: int) -> str:
     return f"chat:{customer_id}"
 
 
-Typed = Annotated[str, Field(min_length=1), AfterValidator(allowed_characters)]
-
-
 class Sent(BaseModel):
     """A customer's message from the page, posted or sent as a frame on the socket: both fields
     filled, and each holding allowed characters alone."""
@@ -122,36 +114,11 @@ class Posted(BaseModel):
     id: str
 
 
-class Part(BaseModel):
-    """One part of a record's text: code's own, or a free text named by `quoted_from`, one of the
-    sources of the contracts (a desk, or the request, for a party's name in the record of what
-    was sent). `wish` says that the part is a wish not met, shown by the page's mark."""
-
-    text: str
-    quoted_from: Source | None = None
-    wish: WishShown | None = None
-
-
-class SentItem(BaseModel):
-    """A request sent by the turn of an `agent` entry, by its fields alone: the page writes its
-    marker from them. The request's event is not shown. The pair of `desk` and `request` is one
-    set by the Front Desk (`SENT_TO`), each with its row in the page's table of markers."""
-
-    desk: Desk
-    request: RequestSent
-    reference: str | None = None
-
-    @model_validator(mode="after")
-    def set_by_the_front_desk(self) -> "SentItem":
-        if SENT_TO[self.request] != self.desk:
-            raise ValueError(f"the request {self.request} is sent to the {SENT_TO[self.request]}")
-        return self
-
-
 # The kinds of the Front Desk's entries, as the channel shows them: each shown kind has its own
 # element on the page, and a turn's calls are hidden from the customer. The channel imports no
-# class of the Front Desk's, so this is a second copy of its table of kinds (`PLACEMENTS`, in
-# `front_desk/messages.py`), kept by hand: a kind in neither list raises.
+# class of the Front Desk's, so this is the channel's own copy of its table of kinds (`PLACEMENTS`,
+# in `front_desk/messages.py`), kept by hand, as the SMS channel's is (`SHOWN` and `HIDDEN`, in
+# `sms_channel/rendering.py`): a kind in neither list raises.
 Shown = Literal["customer", "agent", "record"]
 SHOWN = frozenset(get_args(Shown))
 HIDDEN = frozenset({"run"})
@@ -178,7 +145,8 @@ def entry(row: dict) -> Entry | None:
     """The entry of a stored row, from its fields; None for a row of a hidden kind. A row of no
     kind, or of a kind in neither table, raises: an earlier volume is started anew, and a kind
     added later is never hidden in silence. A desk, a request or a source outside the contracts
-    raises too (`SentItem`, `Part`), so the page's tables hold a row for each value of a frame."""
+    raises too, as the row is read (`travel_agency.conversation`), so the page's tables hold a row
+    for each value of a frame."""
     kind = row.get("kind")
     if kind in HIDDEN:
         return None
@@ -187,17 +155,9 @@ def entry(row: dict) -> Entry | None:
     if kind == "customer":
         return Entry(seq=row["seq"], kind=kind, text=row["content"])
     if kind == "agent":
-        sent = [
-            SentItem(desk=item["desk"], request=item["request"], reference=item.get("reference"))
-            for item in row.get("sent") or []
-        ]
-        return Entry(seq=row["seq"], kind=kind, text=row["content"], sent=sent)
+        return Entry(seq=row["seq"], kind=kind, text=row["content"], sent=sent_of(row))
     if kind == "record":
-        parts = [
-            Part(text=p["text"], quoted_from=p.get("quoted_from"), wish=p.get("wish"))
-            for p in row["parts"]
-        ]
-        return Entry(seq=row["seq"], kind=kind, text=row["content"], parts=parts)
+        return Entry(seq=row["seq"], kind=kind, text=row["content"], parts=parts_of(row))
     raise ValueError(f"no entry is built for a shown kind {kind!r}")
 
 
@@ -227,15 +187,6 @@ async def send(customer_id: int, sent: Sent) -> str:
     message = ChatCustomerSent(customer_id=customer_id, client_msg_id=sent.client_msg_id, text=sent.text)  # fmt: skip
     await publish_fact(opened.broker, NAME, message, {"correlationid": id}, id=id)
     return id
-
-
-def read[E: EventContract](contract: type[E], event: WireEvent) -> E:
-    """An event of the Front Desk, read tolerantly, so a field stated by a later build of the
-    Front Desk is ignored here."""
-    try:
-        return read_tolerantly(contract, event.data)
-    except ValidationError as invalid:
-        raise PoisonPill(f"{event.type} {event.id} holds no message: {invalid}") from invalid
 
 
 async def signal_stored(stored: MessageReceived | ChatFrontDeskSent) -> None:

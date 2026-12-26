@@ -170,8 +170,9 @@ These are the design's two patterns for a conflict on one aggregate, taught side
 ch 5:
 
 * **The ordering key prevents the conflict.** Inputs sharing a topic and a key are serialized
-  by the broker: the chat messages of one customer (`customer.ChatCustomerSent`, and the
-  `customer.MessageReceived` that follows each, on `customer` keyed by the customer's id),
+  by the broker: the messages of one customer on every channel (`customer.ChatCustomerSent`,
+  `customer.SmsCustomerSent`, `customer.EmailCustomerSent`, and the `customer.MessageReceived`
+  that follows each, on `customer` keyed by the customer's id),
   and the requests on one trip (on `booking`, keyed by the trip id). An aggregate with every
   input on one topic under one key has this for free, and its version check is a backstop for
   a rebalance only.
@@ -206,19 +207,21 @@ do not show a rebalance; ch 8 states that fence in one sentence.
 ==== The Customer under the Version Check
 
 From ch 4 the `FrontDesk` has one activator, and a customer's message takes two activations.
-The activation of `customer.ChatCustomerSent` runs no model: it loads the `Customer`, stores
-the message as a state of its own with the next `seq`, and publishes
-`customer.MessageReceived`, keyed by the customer, under an id generated from the
+The activation of `customer.ChatCustomerSent` or `customer.SmsCustomerSent` runs no model: it
+loads the `Customer`, stores the message as a state of its own with the next `seq`, and
+publishes `customer.MessageReceived`, keyed by the customer, under an id generated from the
 message's event, so a redelivery publishes it once. The activation of
 `customer.MessageReceived` reads the customer's stored messages, runs the model turn,
 stores the turn's entries, each with the next `seq`, and publishes one
-`customer.ChatFrontDeskSent` for each customer-facing entry. Both events
-are keyed by the customer on one topic, so a customer's two activations do not overlap, and a
-second message sent during a model turn is stored when that turn ends. The customer's
-message is in the store before the model runs, and stays there when the turn fails. A turn
-answers every message of the customer above the `Customer`'s answered mark, and sets the mark
-in its commit, so the activation of a message answered by an earlier turn answers nothing. So
-a turn answers the messages stored before it starts, and a message sent while it runs is
+`customer.ChatFrontDeskSent` or `customer.SmsFrontDeskSent` for each customer-facing entry. A
+turn writes on one channel, that of the newest message answered, whatever the channels of the
+others (`06_customer_relations.adoc`, Outbound Channel Routing Matrix). The customer's messages
+and `MessageReceived` are keyed by the customer on one topic, so a customer's two activations do
+not overlap, and a second message sent during a model turn is stored when that turn ends. The
+customer's message is in the store before the model runs, and stays there when the turn fails. A
+turn answers every message of the customer above the `Customer`'s answered mark, and sets the
+mark in its commit, so the activation of a message answered by an earlier turn answers nothing.
+So a turn answers the messages stored before it starts, and a message sent while it runs is
 answered by the next turn: no message of the customer's refuses a turn's commit.
 
 A fact told to the customer (`booking.ProposalReady`, for one) is handled beside them,
@@ -240,11 +243,12 @@ to answer by, and the event is delivered again; on Kafka that pauses new work on
 consumer until the event succeeds or, with `max_attempts` set, is parked (The Activation
 Protocol, below). And a publish of `customer.MessageReceived` failing after the storing
 commit leaves the message stored and unanswered until the customer's next message: the
-redelivered `customer.ChatCustomerSent` is skipped as handled, and no model turn runs for it,
+redelivered event of the customer's message is skipped as handled, and no model turn runs for it,
 but the message stays above the `Customer`'s answered mark, so the next message's turn answers
-it, under that message's correlation id. Until a page loads the stored entries again, the
-message is absent from the customer's other open pages. This is the first gap of The Activation Protocol,
-below, closed by ch 8's outbox, which uses it as an example.
+it, under that message's correlation id. Until a page loads the stored entries again, a chat
+message is absent from the customer's other open pages; a text is shown by the mock handset all
+the same, since its page reads the stored rows. This is the first gap of The Activation
+Protocol, below, closed by ch 8's outbox, which uses it as an example.
 
 == Causation Chains: Linking Events Across Aggregates
 
@@ -2199,9 +2203,9 @@ topics are started anew with the stores. The accepted option holds the time of i
 field with no default, so a Trip approved under an earlier build fails at load. The same holds for the `Customer`'s answered
 mark, a field with no default: a new `Customer` is seeded with the mark at 0, a `Customer` of
 an earlier build, holding none, fails at load, and no log of an earlier build is read to
-derive one; nor does the Front Desk, or the chat channel, read a row of its log with no
-`kind`, nor the Front Desk a pending selection naming no record of a choice awaiting, nor a
-call of a `run` entry naming no class of its tool (`tool_class`).
+derive one; nor does the Front Desk, the chat channel, or the SMS channel read a row of the log
+with no `kind`, nor the Front Desk a pending selection naming no record of a choice awaiting,
+nor a call of a `run` entry naming no class of its tool (`tool_class`).
 
 ==== Operations added in later chapters
 
@@ -2267,10 +2271,10 @@ reserved trip (planned, proposed, chosen, and reserved alone), and ch 9's rebook
   customer and its `seq` and created with the `Customer` in its commit; the handled-event note
   of each state stands under the label of its own table, `customers` or `messages`. Every activation commits
   `Customer` with its expected version, as `Trip`'s activations do, and no lock is taken: a
-  customer's chat events share the `customer` topic and the customer's key, and the facts told
-  to the customer arrive on their own contexts' topics, so the version check settles a
-  notification committed during a model turn (The Customer under the Version Check, above).
-  `seq` is a message's position in the conversation, given by the `Customer`, never an
+  customer's messages, on every channel, share the `customer` topic and the customer's key, and
+  the facts told to the customer arrive on their own contexts' topics, so the version check
+  settles a notification committed during a model turn (The Customer under the Version Check,
+  above). `seq` is a message's position in the conversation, given by the `Customer`, never an
   ordering mechanism between events. A message state is written only by the activation
   creating it. `TripsView` (`STATE_STORE_SCHEMA=booking`)
   exposes read-only REST and `/mcp` over `StateView` (`version > 0`), offering a trip with or

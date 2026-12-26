@@ -9,7 +9,7 @@
   emptied, no `.env`, and a wait for the scripted model in place of a local one; the tests are
   given its address. On the models of `.env` (compose.real.yaml), the agents are the chapter's
   as they stand, beside the chapter's local models. Every other component is the chapter's as
-  it stands, apart from the chat channel's host port, removed, and the audit consumer's
+  it stands, apart from the two channels' host ports, removed, and the audit consumer's
   directory, a volume of the gate.
 - The gate is a Compose project of its own, on the shared Kafka and PostgreSQL fragments, with
   no host port, and no `.env` but for the real models' file.
@@ -128,7 +128,8 @@ def test_every_other_component_is_the_chapters_but_for_its_host_port_and_its_aud
     assert not set(SCRIPTED["services"]) & (set(COMPONENTS) - set(AGENTS))
     for name in set(COMPONENTS) - set(AGENTS):
         assert set(GATE["services"][name]) <= {"extends", "ports", "volumes"}, name
-    assert GATE["services"]["chat-channel"]["ports"] == []  # emptied with `!reset`
+    for channel in ("chat-channel", "sms-channel"):
+        assert GATE["services"][channel]["ports"] == [], channel  # emptied with `!reset`
     assert GATE["services"]["audit-consumer"]["volumes"] == ["audit-record:/data"]
     assert [name for name in COMPONENTS if "volumes" in GATE["services"][name]] == [
         "audit-consumer"

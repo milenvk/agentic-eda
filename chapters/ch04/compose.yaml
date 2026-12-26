@@ -1,9 +1,10 @@
-# Chapter 4: a customer plans a trip in the web chat. Kafka, PostgreSQL, the chat channel on
-# http://localhost:8000, the Front Desk on PydanticAI with its customers and their messages in
-# the state store, TripsView reading the Booking agent's trips, Chapter 3's Booking agent and
-# Planner with the two suppliers, and the audit consumer, one replica each, and, behind its
-# profile, the event dashboard. The destination and support components of the chapter's
-# design are not among them yet. See README.md for the walkthrough.
+# Chapter 4: a customer plans a trip in the web chat, or by SMS. Kafka, PostgreSQL, the chat
+# channel on http://localhost:8000, the SMS channel on http://localhost:8003, the Front Desk on
+# PydanticAI with its customers and their messages in the state store, TripsView reading the
+# Booking agent's trips, Chapter 3's Booking agent and Planner with the two suppliers, and the
+# audit consumer, one replica each, and, behind its profile, the event dashboard. The destination
+# and support components of the chapter's design are not among them yet. See README.md for the
+# walkthrough.
 
 include:
   - path: ../../compose/kafka.yaml
@@ -150,7 +151,7 @@ services:
       booking-agent-prepare:
         condition: service_completed_successfully
 
-  # The Front Desk's preparation step: run once before the Front Desk and the chat channel
+  # The Front Desk's preparation step: run once before the Front Desk and the two channels
   # start, it creates the schema `customer` and the tables of the customers, their messages
   # and the events handled, seeds Anna and David, and exits.
   front-desk-prepare:
@@ -212,6 +213,29 @@ services:
       dockerfile: components/chat_channel/Dockerfile
     ports:
       - "8000:8000"
+    environment:
+      KAFKA_BOOTSTRAP_SERVERS: kafka:9092
+      STATE_STORE_URL: postgresql://agency:agency@postgres:5432/agency
+      STATE_STORE_SCHEMA: customer
+      FORCE_COLOR: "1"
+      REPORT_RECEIVED_EVENTS: "1"
+    depends_on:
+      kafka:
+        condition: service_healthy
+      postgres:
+        condition: service_healthy
+      front-desk-prepare:
+        condition: service_completed_successfully
+
+  # The texts of a customer's phone: the webhook called by an SMS gateway, the Front Desk's
+  # messages sent as segments, and a mock handset showing them, at /feed.
+  sms-channel:
+    restart: on-failure  # a process that ends with a failure is started again
+    build:
+      context: ../..
+      dockerfile: components/sms_channel/Dockerfile
+    ports:
+      - "8003:8000"
     environment:
       KAFKA_BOOTSTRAP_SERVERS: kafka:9092
       STATE_STORE_URL: postgresql://agency:agency@postgres:5432/agency
