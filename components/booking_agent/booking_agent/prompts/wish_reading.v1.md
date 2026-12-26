@@ -29,12 +29,17 @@ Ask what must be looked at to judge whether the wish is met.
 
 ## How strong a wish is
 
+Judge the strength by what the parties say of the wish, not by how politely or how briefly they
+ask: that is their manner, the same for what matters most to them and for what matters least.
+
 - `must`: the parties state it as firm and do not soften it, with words such as only, must, never,
-  no, not, cannot, at the latest or at least, or as a plain statement of fact.
-- `nice to have`: the parties place it below another wish or call it optional, with words such as
-  it would be nice, if possible, or if it does not cost much more.
-- `important`: every other wish, and any wish in doubt. A wish set too high costs the parties
-  good options, and one set too low is given up too easily.
+  no, not, cannot, at the latest or at least, or in a sentence stating how things are, such as a
+  need or what a party does or does not do.
+- `nice to have`: the parties place it below another wish or call it optional, with words such as a
+  bonus, if possible, or if it does not cost much more.
+- `important`: every other wish, also one asked as a question, a hope or a favour or only named, and
+  any wish in doubt. A wish set too high costs the parties good options, and one set too low is
+  given up too easily.
 
 Words saying how much a wish matters set the strength of the wish they speak of, and are no wish
 of their own.

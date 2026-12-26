@@ -19,7 +19,7 @@ from booking_agent.catalogue import (
 )
 from booking_agent.combinations import answer
 from booking_agent.pricing import Priced
-from conftest import ANNA, J, P, d, flights, flown, stay, stayed, trip
+from conftest import ANNA, J, P, breaking, d, flights, flown, stay, stayed, trip
 from travel_agency.events.booking import Pick
 from trips import quoted
 
@@ -86,6 +86,38 @@ def test_an_earlier_pick_no_longer_offered_has_no_code():
     gone = quoted(stayed(d(10), d(14), [380]), "h-gone")
     (found,) = earlier_choice([pick(2, gone)], {2: stays}, {2: {(0, 0)}})
     assert found.code is None and found.pick == pick(2, gone)
+    assert found.alternative == 0  # the same hotel on the same days, by another offer
+
+
+def test_an_earlier_pick_with_its_fare_gone_names_the_first_alternative_on_offer_buying_the_same():
+    """The flights and the hotel, every journey and the stay, on their days and with as many
+    rooms, in an alternative with a fare on offer."""
+    out_and_home = quoted(flown([d(10), d(14)], [380]), "f-gone")
+    others = [
+        quoted(flown([d(10), d(15)], [300]), "f-1"),  # home a day later
+        quoted(flown([d(10)], [150]), "f-2"),  # a journey fewer
+        quoted(flown([d(10), d(14)], [300]), "f-3"),  # the same, its one fare lapsed
+        quoted(flown([d(10), d(14)], [300]), "f-4"),
+        quoted(flown([d(10), d(14)], [300]), "f-5"),
+    ]
+    on_offer = {1: {(0, 0), (1, 0), (3, 0), (4, 0)}}
+    (found,) = earlier_choice([pick(1, out_and_home)], {1: others}, on_offer)
+    assert (found.code, found.alternative, found.alternative_code) == (None, 3, "1-04")
+    (gone,) = earlier_choice([pick(1, out_and_home)], {1: others[:3]}, {1: {(0, 0), (1, 0)}})
+    assert (gone.code, gone.alternative, gone.alternative_code) == (None, None, None)
+    (still,) = earlier_choice([pick(1, others[3])], {1: others}, on_offer)
+    assert (still.code, still.alternative) == ("1-04a", None)  # the fare itself is there
+
+
+def test_the_alternative_named_for_an_earlier_pick_with_its_fare_gone_is_kept_past_the_cap():
+    stays = [on_offer_as(stayed(d(10), d(14), [300]), hotel=f"Hotel {n}") for n in range(4)]
+    stays.append(stayed(d(10), d(14), [999]))
+    stays = [quoted(each, f"h-{n}") for n, each in enumerate(stays)]
+    gone = quoted(stayed(d(10), d(14), [380]), "h-gone")
+    on_offer = {2: one_fare_each(5)}
+    earlier = earlier_choice([pick(2, gone)], {2: stays}, on_offer)
+    found = catalogue(on_offer=on_offer, cap=2, suggestions=[], computed=[], earlier=earlier)
+    assert [each.alternative for each in found.shown] == [0, 4]
 
 
 # Anna flies out on the 10th and home on the 14th, staying between. The first flights are the
@@ -134,23 +166,39 @@ def test_with_no_answers_code_shows_no_combination():
 APPROVED = [pick(1, PLANS[1][0], 1), pick(2, PLANS[2][0])]
 
 
-def closest_of(earlier, plans=PLANS, requirements=ROUND, on_any_days=False):
+def closest_of(earlier, plans=PLANS, requirements=ROUND, on_any_days=False, held=None):
     """The combinations computed, the last named the closest to the picks given."""
     on_offer = {
         item: {(a, f) for a, each in enumerate(alternatives) for f in range(len(each.fares))}
         for item, alternatives in plans.items()
     }
     found = computed(
-        answer(requirements, plans, earlier=earlier, on_any_days=on_any_days),
+        answer(
+            requirements,
+            plans,
+            earlier=earlier,
+            on_any_days=on_any_days,
+            held_to_marks=held or {},
+        ),
         requirements=requirements,
         plans=plans,
         on_offer=on_offer,
         rejected={},
         earlier=earlier,
         on_any_days=on_any_days,
+        held_to_marks=held or {},
     )
+    assert not any(c.held_to_marks for c in found if CLOSEST not in c.names)
     assert [c for c in found if c.kept] == [c for c in found if CLOSEST in c.names]
     return next(c for c in found if CLOSEST in c.names)
+
+
+def test_the_closest_combination_alone_holds_the_items_held_to_marks_with_their_wishes():
+    plans = {**PLANS, 1: [breaking(PLANS[1][0], "a late flight"), *PLANS[1][1:]]}
+    found = closest_of(APPROVED, plans, held={1: ("w2", "w3")})
+    assert found.held_to_marks == {1: ("w2", "w3")}
+    assert found.priced.choices[0].alternative != 0
+    assert closest_of(APPROVED, plans).held_to_marks == {}
 
 
 def of_rate(alternative, *plans: str):
@@ -200,9 +248,9 @@ def on_offer_as(alternative, **changed):
 
 
 def test_the_closest_combination_tells_the_same_on_other_days_or_with_other_rooms_apart():
-    """The trip is a night longer: the flights come home a day later on the terms approved, the
+    """The trip is a night longer: the flight home leaves a day later on the terms approved, the
     hotel is there on its other rate alone, and the third item's hotel has a room more. Where no
-    date and no room changed, each of them is another pick."""
+    date and no room changed, each of them is another flight or another pick."""
     requirements = trip(
         flights(1, [P(ANNA)], J(10), J(15)), stay(2, [P(ANNA)], 10, 15), stay(3, [P(ANNA)], 20, 22)
     )
@@ -214,12 +262,102 @@ def test_the_closest_combination_tells_the_same_on_other_days_or_with_other_room
     }
     earlier = [*APPROVED, pick(3, third)]
     assert closest_of(earlier, plans, requirements, on_any_days=True).kept == (
-        Kept(1, "other days or rooms"),
+        Kept(1, "the same flight", journey=1),
+        Kept(1, "other days or rooms", journey=2),
         Kept(2, "other days or rooms, on other terms"),
         Kept(3, "other days or rooms"),
     )
     unchanged = closest_of(earlier, plans, requirements).kept
-    assert unchanged == tuple(Kept(item, "another pick") for item in (1, 2, 3))
+    assert unchanged == (
+        Kept(1, "the same flight", journey=1),
+        Kept(1, "another flight", journey=2),
+        Kept(2, "another pick"),
+        Kept(3, "another pick"),
+    )
+
+
+# --- told by journey, where the journeys of an item differ
+
+
+def flying(*numbers: str, days=(10, 14), tickets=(([1, 2], "no refund"),)):
+    """Flights at one fare, one a journey, by their numbers, on the tickets given, each by its
+    journeys and its conditions."""
+    found = flown([d(day) for day in days], [300])
+    journeys = [
+        j.model_copy(update={"segments": [j.segments[0].model_copy(update={"number": number})]})
+        for j, number in zip(found.offered.journeys, numbers, strict=True)
+    ]
+    (fare,) = found.fares
+    made = [
+        fare.tickets[0].model_copy(update={"journeys": on, "fare_conditions": conditions})
+        for on, conditions in tickets
+    ]
+    fare = fare.model_copy(update={"tickets": made})
+    return on_offer_as(found, journeys=journeys).model_copy(update={"fares": [fare]})
+
+
+def kept_of(alternative, approved=None, on_any_days=False) -> tuple[Kept, ...]:
+    """What is kept of a ticket approved, 610 out and 620 home, by the one alternative left."""
+    days = [journey.segments[0].departs.day for journey in alternative.offered.journeys]
+    requirements = trip(flights(1, [P(ANNA)], *(J(day) for day in days)))
+    earlier = [pick(1, approved or flying("610", "620"))]
+    return closest_of(earlier, {1: [alternative]}, requirements, on_any_days).kept
+
+
+SINGLES = (([1], "no refund"), ([2], "no refund"))
+
+
+def test_the_journeys_of_an_item_are_told_apart_where_one_flight_alone_is_kept():
+    for tickets in ((([1, 2], "no refund"),), SINGLES):
+        assert kept_of(flying("610", "940", tickets=tickets)) == (
+            Kept(1, "the same flight", journey=1),
+            Kept(1, "another flight", journey=2),
+        )
+
+
+def test_the_journeys_of_an_item_are_told_apart_by_their_terms_and_their_days():
+    mixed = (([1], "no refund"), ([2], "full refund"))
+    assert kept_of(flying("610", "620", tickets=mixed)) == (
+        Kept(1, "the same flight", journey=1),
+        Kept(1, "other terms", journey=2),
+    )
+    a_day_later = flying("610", "620", days=(10, 15))
+    assert kept_of(a_day_later, on_any_days=True) == (
+        Kept(1, "the same flight", journey=1),
+        Kept(1, "other days or rooms", journey=2),
+    )
+    assert kept_of(a_day_later) == (
+        Kept(1, "the same flight", journey=1),
+        Kept(1, "another flight", journey=2),
+    )
+    assert kept_of(flying("940", "620", days=(10, 15), tickets=mixed), on_any_days=True) == (
+        Kept(1, "another flight", journey=1),
+        Kept(1, "other days or rooms, on other terms", journey=2),
+    )
+
+
+def test_an_item_whose_journeys_keep_the_same_is_told_once():
+    assert kept_of(flying("610", "620", tickets=SINGLES)) == (Kept(1, "the pick approved"),)
+    dearer = (([1, 2], "full refund"),)
+    assert kept_of(flying("610", "620", tickets=dearer)) == (Kept(1, "other terms"),)
+    assert kept_of(flying("930", "940")) == (Kept(1, "another pick"),)
+    later = flying("610", "620", days=(11, 15))
+    assert kept_of(later, on_any_days=True) == (Kept(1, "other days or rooms"),)
+
+
+def test_a_journey_added_or_left_out_since_the_approval_has_the_item_told_by_journey():
+    """A ticket of one journey keeping its flight is not the ticket of two approved."""
+    single = flying("610", days=(10,), tickets=(([1], "no refund"),))
+    assert kept_of(flying("610", "940"), approved=single) == (
+        Kept(1, "the same flight", journey=1),
+        Kept(1, "no earlier flight", journey=2),
+    )
+    assert kept_of(single) == (Kept(1, "the same flight", journey=1),)
+
+
+def test_an_item_of_another_kind_since_the_approval_keeps_nothing():
+    room = stayed(d(10), d(14), [100])
+    assert kept_of(flying("610", "620"), approved=room) == (Kept(1, "another pick"),)
 
 
 def test_the_closest_combination_coinciding_with_another_is_one_entry_under_both_names():

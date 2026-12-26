@@ -1,23 +1,31 @@
 """Prompts are configuration: versioned files, the version chosen by `PROMPT_VERSION`.
 
-The files are in this package, beside this module, so they are installed with it. `ask` is
-the Planner's one call of the model: a prompt's name and a typed answer's class in, an
-instance out. The settings of the call are the Planner's own, set here.
+The files are in this package, beside this module, so they are installed with it. Every word
+of instruction is in a file, and code passes values only. A line whose variables all render
+empty is left out, so each way of listing the rows of a ranking, by day or in the parties' own
+order, has a sentence of its own in the file, and a request holds the one that applies; the
+blank lines around a paragraph left out become one. A line true only of some requests opens with
+a mark naming a boolean of the request, such as `[?whole_search] `: the line is rendered, without
+its mark, where the boolean is true, and left out where it is false.
+
+`ask` is the Planner's one call of the model: a prompt's name and a typed answer's class in,
+an instance out. The settings of the call are the Planner's own, set here.
 
 A request's wishes are fields, and the text of them read by the Planner's two prompts is
-composed by `item_wishes` from the template of the same name, so that no word of instruction
-is in code. The template holds five paragraphs, in this order: the heading of the
-wishes judged on the item, the sentence that none is, the heading of the wishes judged across
-the whole, and the two lines of a wish's words with the label of its strength, a must and a
-nice to have. The text holds the first, with the wishes numbered, or else the second; then,
-when there are any, the third, with those wishes numbered. A wish of ordinary strength is its
-words alone, and a must or a nice to have is written in its line.
+composed by `item_wishes` from the template of the same name. The template holds five
+paragraphs, in this order: the heading of the wishes judged on the item, the sentence that
+none is, the heading of the wishes judged across the whole, and the two lines of a wish's
+words with the label of its strength, a must and a nice to have. The text holds the first,
+with the wishes numbered, or else the second; then, when there are any, the third, with those
+wishes numbered. A wish of ordinary strength is its words alone, and a must or a nice to have
+is written in its line.
 """
 
 import logging
 import os
 from collections.abc import Sequence
 from importlib import resources
+from string import Formatter
 from typing import TypeVar
 
 import litellm
@@ -42,6 +50,8 @@ OUTPUT_TOKENS = {
 # `reasoning_effort` too, where LLM_REASONING_EFFORT is set.
 RELIED_ON = ("response_format", "max_tokens")
 
+MARK = "[?"  # the opening of a line's mark; the name of a boolean and "] " close it
+
 
 def text(name: str) -> str:
     """The text of a prompt file, at the version in use (`v1` where none is chosen)."""
@@ -50,7 +60,44 @@ def text(name: str) -> str:
 
 
 def render(name: str, **variables: object) -> str:
-    return text(name).format(**variables)
+    """A prompt file with its variables filled, leaving out each line whose variables all render
+    empty and each line marked by a boolean that is false. A variable of the file missing from
+    `variables` raises, and so does one of `variables` written nowhere in the file, so a file and
+    its caller cannot part. A boolean is read by the marks alone: a file may mark no line by it,
+    and a mark naming no boolean raises."""
+    written = text(name)
+    marked = [_marked(name, line) for line in written.splitlines()]
+    placed = {field for _, field, _, _ in Formatter().parse(written) if field}
+    booleans = {variable for variable, value in variables.items() if isinstance(value, bool)}
+    if unread := {mark for mark, _ in marked if mark is not None} - booleans:
+        said = ", ".join(sorted(unread))
+        raise ValueError(f"{name} marks a line by {said}, which is no boolean of the request")
+    if as_words := placed & booleans:
+        said = ", ".join(sorted(as_words))
+        raise ValueError(f"{name} writes {said} as a word, and it is a boolean")
+    if unused := set(variables) - placed - booleans:
+        raise ValueError(f"written nowhere in {name}: {', '.join(sorted(unused))}")
+    lines = []
+    for mark, line in marked:
+        if mark is not None and not variables[mark]:
+            continue
+        fields = [field for _, field, _, _ in Formatter().parse(line) if field]
+        if fields and all(str(variables[field]) == "" for field in fields):
+            continue
+        if not line.strip() and lines and not lines[-1].strip():
+            continue  # a paragraph left out leaves one blank line between its neighbours
+        lines.append(line.format(**variables))
+    return "\n".join(lines) + "\n"
+
+
+def _marked(name: str, line: str) -> tuple[str | None, str]:
+    """A line's mark, or None, and the line without it."""
+    if not line.startswith(MARK):
+        return None, line
+    mark, closed, rest = line.removeprefix(MARK).partition("] ")
+    if not closed or not mark.isidentifier():
+        raise ValueError(f"{name} opens a line with a mark not closed: {line[:40]}")
+    return mark, rest
 
 
 def item_wishes(wishes: Sequence[Wish]) -> str:

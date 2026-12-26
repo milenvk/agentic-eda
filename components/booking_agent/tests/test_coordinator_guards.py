@@ -3,8 +3,9 @@ runs on, its cost cap priced at the answering model's price, and the reading of 
 
 Before any request a run is refused where it does not say what it measures, sets a fallback
 model, runs on prompts or tools other than the frozen ones, resumes a file of other texts,
-other plans, another commit or another kind of run, or is given a cap with a model standing in
-no row of the price table. A run stops before a run of a case that could pass its cap, and at a
+other plans, another commit or another kind of run, holds a trip approved on a ticket of several
+journeys failing a wish settled by the approval, or is given a cap with a model standing in no row
+of the price table. A run stops before a run of a case that could pass its cap, and at a
 request answered with no usage. A file of records of no stamp is read by `--unstamped` alone.
 """
 
@@ -18,12 +19,14 @@ import coordinator_eval as evaluation
 import pytest
 import scripted
 from booking_agent import prompts
+from conftest import d, flown, stayed
 from coordinator_cases import by_id
 from google.adk.models.lite_llm import LiteLLMClient
 from judged import Outcome
-from test_coordinator_eval import CASE, PLANS
+from test_coordinator_eval import CASE, PLANS, recorded
 from test_coordinator_eval import model as scripted_model  # noqa: F401  (a fixture)
 from test_coordinator_outcomes import LABEL, whole
+from trips import quoted
 
 HAIKU = "anthropic/claude-haiku-5-5"
 SONNET = "anthropic/claude-sonnet-5-5"
@@ -227,6 +230,46 @@ async def test_a_run_on_other_plans_is_refused_before_any_request(tmp_path):
     with pytest.raises(evaluation.Refused, match="the plans"):
         await evaluate(plans, out, development=True)
     assert scripted.requests() == [] and scripted.unanswered() == []
+
+
+def returning(number: str, *, stops: bool):
+    """A ticket out and home, its flight home of the number given, with a stop or without."""
+    found = flown([d(10), d(14)], [500])
+    *before, home = found.offered.journeys
+    (segment,) = home.segments
+    segments = [segment.model_copy(update={"number": number})] * (2 if stops else 1)
+    offered = found.offered.model_copy(
+        update={"journeys": [*before, home.model_copy(update={"segments": segments})]}
+    )
+    return quoted(found.model_copy(update={"offered": offered}), number)
+
+
+@pytest.mark.usefixtures("scripted_model")
+async def test_a_wish_settled_on_a_ticket_out_and_home_failing_it_is_refused_before_any_request(
+    tmp_path,
+):
+    """Approved with a stop on the way home though the parties fly nonstop: no field of the case
+    tells the journey failing the wish, so no first option is judged on it."""
+    case = by_id("reopened-3")
+    first = {
+        1: [returning("901", stops=True)],
+        2: [returning("902", stops=False)],
+        3: [quoted(flown([d(12)], [100]), "903")],
+        4: [quoted(stayed(d(10), d(12), [400]), "904")],
+        5: [quoted(stayed(d(12), d(14), [400]), "905")],
+    }
+    plans = plans_file(tmp_path / "plans.jsonl", recorded(case.id, 1, first))
+    with pytest.raises(evaluation.Refused, match="reopened-3: .*item 1.*2 journeys"):
+        await evaluation.evaluate(
+            [CASE, case],
+            plans,
+            tmp_path / "runs.jsonl",
+            runs=1,
+            label="scripted",
+            rule=False,
+            development=True,
+        )
+    assert scripted.requests() == []
 
 
 # --- prices and the cap

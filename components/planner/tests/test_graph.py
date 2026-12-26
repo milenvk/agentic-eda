@@ -7,7 +7,7 @@ import json
 import logging
 import sys
 from contextlib import asynccontextmanager
-from datetime import date, timedelta
+from datetime import UTC, date, datetime, timedelta
 from importlib import resources
 from pathlib import Path
 from string import Formatter
@@ -45,11 +45,12 @@ from agentic_eda.activator import Activator
 from agentic_eda.broker import PoisonPill, WireEvent
 from agentic_eda.contracts import data_of
 from planner import graph as graph_module
+from planner import notes
 from planner import plan as planner_plan
 from planner import prompts
 from planner.plan import CAP
 from planner.prompts import render
-from planner.ranking import Ranking, ranking_for
+from planner.ranking import LOW_MARKS_LABEL, RANKED_AT_MOST, Ranking, ranking_for
 from planner.state import PlannerState
 from planner.wishes import Translation
 from travel_agency.event_types import PLAN_PROPOSED, PLAN_REQUESTED
@@ -209,6 +210,27 @@ async def test_a_soft_end_of_the_price_range_removes_no_row_and_marks_those_past
     assert "budget on this item: at most 1,000.00 USD (a liking)" in asked["item"]
 
 
+async def test_a_requirement_of_low_importance_reaches_the_rankings_lines_apart_from_the_others(
+    model, airline, hotels
+):
+    model.translation = translated(
+        soft=[liking("a nonstop", "low", predicate("stops", "==", "0", reading="nonstop"))]
+    )
+
+    plan = await planned(graph(model, airline, hotels), request(ROUND_TRIP, price=price_range(800)))
+
+    lines = model.variables("rank_flights")["lines"].splitlines()
+    low = f" | {LOW_MARKS_LABEL}nonstop"
+    with_a_stop = [line for line in lines if "1C+" in line]
+    assert with_a_stop and len(with_a_stop) < len(lines)
+    assert all(line.endswith(low) == (line in with_a_stop) for line in lines)
+    # the budget's end is of normal importance, so its mark stays in the first part
+    at_most_800 = "the total at most 800.00 USD, the limit placed on this item"
+    assert any(line.endswith(f" | breaks: {at_most_800}{low}") for line in lines)
+    # the plan names every liking broken, whatever its importance
+    assert any("nonstop" in alternative.breaks for alternative in plan.alternatives)
+
+
 async def test_a_firm_end_of_the_price_range_filters_and_one_leaving_nothing_is_set_aside(
     model, airline, hotels
 ):
@@ -228,10 +250,8 @@ async def test_a_firm_end_of_the_price_range_filters_and_one_leaving_nothing_is_
         "the total at least 900.00 USD, the limit placed on this item (total >= 900.00)"
     )
     assert len(nothing.alternatives) == 16  # set aside: the rows stay as they were
-    assert (
-        "No choice of flights met this must of the wishes, so it was set aside: "
-        "the total at most 500.00 USD, the limit placed on this item (total <= 500.00)."
-    ) in nothing.note
+    limit = "the total at most 500.00 USD, the limit placed on this item (total <= 500.00)"
+    assert notes.set_aside("choice of flights", limit, True) in nothing.note
 
 
 async def test_a_row_5_past_a_soft_limit_is_kept_by_the_cut_where_one_200_past_is_beaten(
@@ -453,11 +473,13 @@ async def test_every_prompt_renders_from_the_installed_package(model, airline, h
     rendered = {name: render(name, **variables) for name, variables in model.asked}
     assert set(rendered) == {"translate_flights", "rank_flights", "translate_stays", "rank_stays"}
     # And a variable handed for no slot of the file fails here too: the names handed by the
-    # graph equal the file's slots, read by Python's own reader of a format string.
+    # graph, but the two booleans of the flights, read by the marks alone, equal the file's slots, read by
+    # Python's own reader of a format string.
     for name, variables in model.asked:
         written = resources.files(prompts).joinpath(f"{name}.v1.md").read_text(encoding="utf-8")
         slots = {slot for _, slot, _, _ in Formatter().parse(written) if slot}
-        assert set(variables) == slots, name
+        told = {"whole_search", "part_search"} if name.endswith("flights") else set()
+        assert set(variables) == slots | told, name
 
 
 async def test_both_suppliers_are_asked_for_the_whole_party(model, airline, hotels):
@@ -483,6 +505,42 @@ async def test_a_new_request_for_the_same_item_starts_from_a_clean_state(model, 
     assert first.alternatives == []
     assert second.unavailable_reason is None
     assert journeys_of(second.alternatives[0])[0].segments[0].origin == "YTO"  # on the same thread
+
+
+@pytest.mark.parametrize(
+    ("wanted", "held", "expire"),
+    [
+        (request(ROUND_TRIP), "offers", lambda airline, hotels: airline.expired.add("1C")),
+        (request(stay()), "stays", lambda airline, hotels: hotels.expired.add("Grande Avenida")),
+    ],
+    ids=["flights", "stays"],
+)
+@pytest.mark.parametrize("dropping", [False, True])
+async def test_the_validator_hands_back_the_offers_only_where_it_drops_one(
+    model, airline, hotels, wanted, held, expire, dropping
+):
+    """Every value handed back is written to the checkpoint again, on the event loop."""
+    if dropping:
+        expire(airline, hotels)
+    config = {"configurable": {"thread_id": "one"}}
+    updates, states = {}, []
+    async for mode, given in graph(model, airline, hotels).astream(
+        {"request": wanted}, config=config, stream_mode=["updates", "values"]
+    ):
+        if mode == "updates":
+            updates |= given
+        else:
+            states.append(given.get(held, []))
+
+    kind = "flights" if held == "offers" else "stays"
+    found = updates[f"{kind}_search"][held]
+    every = [offer for group in found for offer in group.offers] if held == "offers" else found
+    left = states[-1]
+    kept = [offer for group in left for offer in group.offers] if held == "offers" else left
+    now = datetime.now(UTC)
+    assert kept == [offer for offer in every if offer.valid_until > now]
+    assert (len(kept) < len(every)) == dropping
+    assert (held in (updates[f"{kind}_validator"] or {})) == dropping
 
 
 async def test_its_checkpointer_refuses_none_of_the_classes_held_by_its_state(
@@ -542,6 +600,16 @@ async def test_the_wishes_reach_both_prompts_as_the_planners_own_template_render
     rendered = prompts.item_wishes(request(ROUND_TRIP, wishes=[must]).wishes)
     assert model.variables("translate_flights")["wishes"] == rendered
     assert model.variables("rank_flights")["wishes"] == rendered
+
+
+async def test_each_ranking_is_told_the_most_entries_read_from_its_answer(model, airline, hotels):
+    """The count named by the prompts is the count held by the reading of the answer, so no
+    entry asked for is dropped as past it."""
+    await planned(graph(model, airline, hotels), request(ROUND_TRIP))
+    await planned(graph(model, airline, hotels), request(stay()), "[1,2]")
+
+    assert model.variables("rank_flights")["keep"] == RANKED_AT_MOST
+    assert model.variables("rank_stays")["keep"] == RANKED_AT_MOST
 
 
 def test_the_agent_module_knows_nothing_of_events():

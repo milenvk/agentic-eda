@@ -10,8 +10,9 @@ from datetime import datetime, timedelta
 from types import SimpleNamespace
 
 import pytest
+from booking_agent import requests as requests_module
 from booking_agent import trip as trip_module
-from booking_agent.catalogue import CLOSEST
+from booking_agent.catalogue import CLOSEST, EarlierPick, Kept
 from booking_agent.prompts import render, text
 from booking_agent.requests import (
     PASSED_WHEN_APPROVED,
@@ -24,7 +25,7 @@ from booking_agent.trip import ItemAnswer, ReadWish, Trip
 from conftest import ANNA, BEA, CARL, DAVID, J, P, budget, d, flights, flown, limit, stay, stayed
 from conftest import trip as trip_of
 from travel_agency.events import planning
-from travel_agency.events.booking import Items, Party, Strength, WholeTrip, Wish
+from travel_agency.events.booking import Items, Party, Pick, Strength, WholeTrip, Wish
 from trips import (
     NOW,
     STATED,
@@ -259,7 +260,7 @@ def test_plans_of_more_alternatives_than_the_cap_show_each_items_first_with_code
 
 
 def test_the_request_of_a_reopened_trip_names_each_earlier_pick_with_its_facts():
-    """A pick no longer offered is shown with what it was; the reason of the change since the
+    """A pick with its fare gone is shown with what it was; the reason of the change since the
     approval and every rejection's reason are shown too."""
     requirements = trip_of(flights(1, [P(ANNA)], J(10), J(14)), stay(2, [P(ANNA)], 10, 14))
     found = {
@@ -293,7 +294,8 @@ def test_the_request_of_a_reopened_trip_names_each_earlier_pick_with_its_facts()
         "  item 1: 1-01b, journey 1 on 2027-03-10: WW401 JFK 08:00 to LIS 09:00, nonstop" in earlier
     )
     assert (
-        "  item 2: no longer offered; it was Hotel Alfama, 4 stars, Alfama, amenities: none "
+        "  item 2: its fare is no longer offered, but the same hotel still is, on the same dates "
+        "with as many rooms, as 2-01; it was Hotel Alfama, 4 stars, Alfama, amenities: none "
         "stated; check-in 2027-03-10, check-out 2027-03-14, 1 room; double room, rate FLEXIBLE, "
         "free until the day before"
     ) in earlier
@@ -301,6 +303,34 @@ def test_the_request_of_a_reopened_trip_names_each_earlier_pick_with_its_facts()
     assert changes == "\n  the hotel must cost less"
     reasons = said.split(heading_of("propose", "rejections"))[1].split("\n\n")[0]
     assert reasons == "\n  2027-02-01 09:30 UTC, before the approval: the hotel is too far out"
+
+
+def test_the_line_of_an_earlier_pick_tells_its_fare_gone_from_its_flights_or_hotel_gone():
+    flown_then, slept = flown([d(10), d(14)], [300]), stayed(d(10), d(14), [400])
+    picks = [
+        Pick(item=item, offered=each.offered, fare=each.fares[0])
+        for item, each in ((1, flown_then), (2, slept))
+    ]
+
+    def lines(**found) -> list[str]:
+        """The line of each pick, without what the pick was."""
+        earlier = [EarlierPick(pick=pick, **{"place": None, **found}) for pick in picks]
+        said = requests_module._earlier_lines(TWO, earlier)
+        facts = [requests_module._pick_facts(pick) for pick in picks]
+        assert all(line.endswith(was) for line, was in zip(said, facts, strict=True))
+        return [line.removesuffix(was) for line, was in zip(said, facts, strict=True)]
+
+    assert lines(place=(4, 1)) == ["item 1: 1-05b, ", "item 2: 2-05b, "]
+    assert lines(alternative=2) == [
+        "item 1: its fare is no longer offered, but the same flights still are, on the same days, "
+        "as 1-03; it was ",
+        "item 2: its fare is no longer offered, but the same hotel still is, on the same dates "
+        "with as many rooms, as 2-03; it was ",
+    ]
+    assert lines() == [
+        "item 1: its flights are no longer offered together on the same days; it was ",
+        "item 2: its hotel is no longer offered on the same dates with as many rooms; it was ",
+    ]
 
 
 def approved_then_lowered(reject: bool) -> Trip:
@@ -366,6 +396,25 @@ def test_the_request_of_a_reopened_trip_shows_the_closest_combination_with_what_
     assert sum("the option approved" in line for line in computed) == 1
 
 
+def test_the_closest_line_names_the_items_held_to_marks_with_the_wishes_stated_since():
+    trip = approved_then_lowered(reject=False)
+    computed = trip.proposing.catalogue.computed[-1]
+    line = requests_module._computed_line(trip.requirements, computed)
+    assert "since the approval" not in line
+    held = dataclasses.replace(computed, held_to_marks={1: ("w10",), 2: ("w2", "w10")})
+    before, after = line.split("beside the option approved")
+    assert requests_module._computed_line(trip.requirements, held) == (
+        f"{before}for w2 and w10, stated or changed since the approval, code counted the broken "
+        "wishes on items 1 and 2 together: no combination within the limits has fewer; beside the "
+        f"option approved{after}"
+    )
+    alone = dataclasses.replace(computed, held_to_marks={2: ("w2",)})
+    assert (
+        "; for w2, stated or changed since the approval, code counted the broken wishes on item 2: "
+        "no combination within the limits has fewer; "
+    ) in requests_module._computed_line(trip.requirements, alone)
+
+
 def test_a_reopened_trip_holding_a_rejected_option_computes_and_shows_no_closest_combination():
     """Code reads no word, so it cannot tell which pick a rejection speaks against. The option
     approved and the option rejected are shown; and a later change, whose revision holds no
@@ -422,6 +471,83 @@ def approved_past_a_liking() -> tuple[Trip, list]:
     return trip, plans
 
 
+def kept_after(moved_home: int, *again) -> str:
+    """What the request says is kept of a ticket approved, WW610 on the 10th and WW620 on the
+    14th, and of the hotel approved beside it, once the flight home and the stay's end are asked
+    for on another day and the flights given are the ones planned."""
+    asked = trip_of(flights(1, [P(ANNA)], J(10), J(14)), stay(2, [P(ANNA)], 10, 14))
+    found = {
+        1: [quoted(numbered("610", "620", flown([d(10), d(14)], [300])), "f-1")],
+        2: [quoted(stayed(d(10), d(14), [400, 420]), "h-1", "h-2")],
+    }
+    trip, plans = planned(asked, found)
+    trip.combine(plans, ids=ids)
+    trip.present([option("1-01a", "2-01a")])
+    trip.approve(selected(trip, 1), ids=ids)
+    items = [
+        flights(1, [P(ANNA)], J(10), J(moved_home)),
+        stay(2, [P(ANNA)], 10, moved_home),
+    ]
+    later = change_requested(trip, asked.model_copy(update={"items": items}))
+    assert trip.change(later) is None
+    hotel = quoted(stayed(d(10), d(moved_home), [500, 510]), "h-8", "h-9")
+    answers = {1: [quoted(each, f"f-{n}") for n, each in enumerate(again, 8)], 2: [hotel]}
+    plans = answer_with(trip, trip.request_planning(plans, ids=ids), answers)
+    assert trip.combine(plans, ids=ids) == []
+    computed = propose_request(trip).split(heading_of("propose", "computed"))[1].split("\n\n")[0]
+    (line,) = [each for each in computed.splitlines() if CLOSEST in each]
+    return line.split("beside the option approved: ")[1]
+
+
+def numbered(out: str, home: str, alternative):
+    """The flights of an alternative under the numbers given, one a journey."""
+    journeys = [
+        j.model_copy(update={"segments": [j.segments[0].model_copy(update={"number": number})]})
+        for j, number in zip(alternative.offered.journeys, (out, home), strict=True)
+    ]
+    offered = alternative.offered.model_copy(update={"journeys": journeys})
+    return alternative.model_copy(update={"offered": offered})
+
+
+THE_HOTEL = (
+    "item 2, the same hotel on other days or with another number of rooms, on the same terms"
+)
+
+
+def test_the_request_tells_the_journeys_of_an_item_apart_where_one_flight_alone_is_kept():
+    """The flight out is kept on a dearer ticket, and the flight home is another."""
+    cheaper = numbered("930", "940", flown([d(10), d(15)], [200]))
+    kept = numbered("610", "940", flown([d(10), d(15)], [600]))
+    assert kept_after(15, cheaper, kept) == (
+        "item 1, journey 1, the same flight on the same terms; item 1, journey 2, another flight; "
+        + THE_HOTEL
+    )
+
+
+def test_the_request_tells_a_flight_kept_on_another_day_from_the_flight_kept_on_its_day():
+    same_numbers = numbered("610", "620", flown([d(10), d(15)], [600]))
+    assert kept_after(15, same_numbers) == (
+        "item 1, journey 1, the same flight on the same terms; item 1, journey 2, the same flight "
+        "on another day, on the same terms; " + THE_HOTEL
+    )
+
+
+@pytest.mark.parametrize(
+    ("keeps", "words"),
+    [
+        ("the same flight", "the same flight on the same terms"),
+        ("other terms", "the same flight on other terms"),
+        ("other days or rooms", "the same flight on another day, on the same terms"),
+        ("other days or rooms, on other terms", "the same flight on another day, on other terms"),
+        ("another flight", "another flight"),
+        ("no earlier flight", "no earlier flight"),
+    ],
+)
+def test_what_is_kept_of_one_journey_is_said_of_one_flight(keeps, words):
+    kept = Kept(3, keeps, journey=2)
+    assert requests_module._kept(kept, "flights") == f"item 3, journey 2, {words}"
+
+
 PASSED_THEN = (
     "\n  the budget on the whole trip: a soft highest total of 600.00 USD (already passed by the "
     "option approved, and unchanged since)"
@@ -439,8 +565,8 @@ def test_a_limit_passed_by_the_option_approved_is_said_and_does_not_replace_its_
     assert computed.split("\n\n")[0].splitlines()[-1] == (
         "  the closest to the option approved earlier: 1-01a 2-02a: total 810.00 USD; the budget "
         "on the whole trip, 810.00 USD, past its soft highest total of 600.00 USD by 210.00 USD; "
-        "beside the option approved: item 1, the same flights on other days, on the same terms; "
-        "item 2, the same hotel on other days or with another number of rooms, on the same terms"
+        "beside the option approved: item 1, journey 1, the same flight on the same terms; item 1, "
+        "journey 2, the same flight on another day, on the same terms; item 2, the same hotel on other days or with another number of rooms, on the same terms"
     )
 
 

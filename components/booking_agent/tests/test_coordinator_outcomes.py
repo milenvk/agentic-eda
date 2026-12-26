@@ -92,6 +92,7 @@ def record(case_id: str, run: int, label: str = LABEL, **counts) -> dict:
         "run": run,
         "model": label,
         "counts_shape": 2,
+        "options_shape": "entries",
         "applies_to_right": judged,
         "asked_by_right": judged,
         "strength_right": judged,

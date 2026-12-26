@@ -3,6 +3,7 @@ tickets, built from every offer, checked for price, bounded, and grouped into ro
 
 import ast
 import itertools
+import random
 from collections import Counter
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -12,7 +13,17 @@ from conftest import GONE, flight_offer, itinerary
 import pytest
 
 from planner import candidates
-from planner.candidates import bound, build, cheaper, count, groups, legs_of, rows_of, splits
+from planner.candidates import (
+    bound,
+    build,
+    cheaper,
+    count,
+    groups,
+    legs_of,
+    rows_of,
+    splits,
+    timed,
+)
 from travel_agency.events import planning
 
 OUT_DAY = datetime(2027, 5, 10, tzinfo=UTC)
@@ -250,7 +261,7 @@ def test_every_combination_of_one_way_tickets_is_built_across_airlines_and_fares
 
     result = built([outs, backs])
 
-    assert len(result.candidates) == count(((0,), (1,)), by_group([outs, backs])) == 6
+    assert len(result.candidates) == count(((0,), (1,)), timed(by_group([outs, backs]))) == 6
     mixed = next(t for t in result.candidates if t.ids == ("o2", "b2"))
     assert (mixed.tickets, mixed.fares, mixed.total) == (2, ("FLEX", "BASIC"), 21_000)
     assert [leg.airline for leg in mixed.legs] == ["KZ", "LC"]
@@ -287,7 +298,7 @@ def test_two_journeys_line_up_only_with_three_hours_between_on_one_ticket_or_on_
     every = build(splits(2), found)
 
     assert sorted(t.ids for t in every) == [("o", "in time"), ("r in time",)]
-    assert sum(count(split, found) for split in splits(2)) == 2
+    assert sum(count(split, timed(found)) for split in splits(2)) == 2
     assert not candidates.lines_up(legs_of(returns[0], (0, 1))) and candidates.lines_up(
         legs_of(returns[1], (0, 1))
     )
@@ -318,7 +329,7 @@ def test_a_ticket_between_the_journeys_of_another_keeps_three_hours_on_both_side
     }
 
     assert [t.ids for t in build([((0, 2), (1,))], found)] == [("r13", "fits")]
-    assert count(((0, 2), (1,)), found) == 1
+    assert count(((0, 2), (1,)), timed(found)) == 1
 
 
 def test_a_candidate_of_three_journeys_may_be_three_one_way_tickets():
@@ -354,7 +365,7 @@ def test_a_ticket_of_journeys_not_neighbours_lines_up_with_the_ticket_between_th
     assert candidate.ids == ("r13", "between") and candidate.split == ((0, 2), (1,))
     assert [leg.journey for leg in candidate.legs] == [0, 1, 2]
     assert [leg.offer.offer_id for leg in candidate.legs] == ["r13", "between", "r13"]
-    assert count(((0, 2), (1,)), found) == 1
+    assert count(((0, 2), (1,)), timed(found)) == 1
 
 
 def test_two_returns_one_inside_the_other_make_a_candidate_of_two_tickets():
@@ -407,7 +418,62 @@ def test_the_count_of_every_split_equals_the_candidates_built():
     assert 0 < lining_up < 3**4
 
     for split in splits(4):
-        assert count(split, found) == len(build([split], found)) == lining_up, split
+        assert count(split, timed(found)) == len(build([split], found)) == lining_up, split
+
+
+def generated(chance: random.Random, journeys: int) -> dict:
+    """Random offers of every group of the journeys: a few flights a journey, over two days, each
+    sold in one fare or more, so that many offers share their times and many never line up."""
+
+    def flown(k: int):
+        starts = OUT_DAY + timedelta(hours=8 * k + chance.randrange(0, 30))
+        return itinerary("KZ", f"{k}{chance.randrange(9)}G", "AAA", "BBB", starts, 2)
+
+    timetable = [[flown(k) for _ in range(chance.randrange(1, 6))] for k in range(journeys)]
+    return {
+        group: [
+            legs_of(flight_offer(f"{group}{n}{fare}", "KZ", fare, 100, *choice), group)
+            for n in range(chance.randrange(0, 9))
+            for choice in [[chance.choice(timetable[k]) for k in group]]
+            for fare in ("BASIC", "FLEX")[: chance.randrange(1, 3)]
+        ]
+        for group in groups(splits(journeys))
+    }
+
+
+@pytest.mark.parametrize("journeys", [1, 2, 3, 4, 5])
+def test_the_count_equals_the_candidates_built_and_with_a_most_stops_above_it(journeys):
+    """On generated offers: the exact count without a most and at or below it, and above it a
+    number above it too."""
+    chance = random.Random(journeys)
+    made = []
+    for _ in range(30):
+        found = generated(chance, journeys)
+        for split in splits(journeys):
+            exact = len(build([split], found))
+            made.append(exact)
+            assert count(split, timed(found)) == exact, split
+            for most in {0, exact // 2, max(0, exact - 1), exact, exact + 1}:
+                stopped = count(split, timed(found), most)
+                assert stopped == exact if exact <= most else most < stopped <= exact, split
+    assert max(made) > 3 and min(made) == 0
+
+
+def test_a_count_with_a_most_goes_no_further_than_it_needs():
+    """Three journeys of 40 one-way tickets each make 64,000 candidates; a count asked whether
+    they are more than 100 stops at the first landings passing it."""
+    days = [OUT_DAY, BACK_DAY, BACK_DAY + timedelta(days=3)]
+    found = {
+        (k,): [
+            legs_of(one_way(f"{k}-{n}", out(f"{n}K", day=day + timedelta(minutes=n)), 100), (k,))
+            for n in range(40)
+        ]
+        for k, day in enumerate(days)
+    }
+    apart = ((0,), (1,), (2,))
+
+    assert count(apart, timed(found)) == 64_000
+    assert 100 < count(apart, timed(found), 100) <= 2 * 1_600
 
 
 # The facts of a leg, read by the schema
@@ -455,9 +521,9 @@ def test_above_the_bound_the_one_way_tickets_are_reduced_first_by_the_order_as_m
     # As many as fit, on every journey: 8 by 3 and the 4 returns make 28, and one more one-way
     # ticket out would make 31.
     assert (len(reduced[(0,)]), len(reduced[(1,)])) == (8, 3)
-    assert sum(count(split, reduced) for split in splits(2)) == 28
+    assert sum(count(split, timed(reduced)) for split in splits(2)) == 28
     one_more = {**reduced, (0,): found[(0,)][:9]}
-    assert sum(count(split, one_more) for split in splits(2)) == 31
+    assert sum(count(split, timed(one_more)) for split in splits(2)) == 31
 
 
 def test_where_one_way_tickets_alone_cannot_fit_the_tickets_of_the_groups_are_reduced_next(
@@ -496,7 +562,7 @@ def test_where_one_way_tickets_alone_cannot_fit_the_tickets_of_the_groups_are_re
     assert bounded.before == 1 + 3 * 25 * 5 + 5**3 and bounded.groups_reduced
     # the one-way tickets first, to the best one
     assert all(len(reduced[(k,)]) == 1 for k in range(3))
-    assert sum(count(split, reduced) for split in splits(3)) <= 40
+    assert sum(count(split, timed(reduced)) for split in splits(3)) <= 40
     assert reduced[(0, 1, 2)] == found[(0, 1, 2)]  # one ticket of every journey: never reduced
     for group in [(0, 1), (0, 2), (1, 2)]:
         kept = [legs[0].offer.offer_id for legs in reduced[group]]
@@ -505,6 +571,35 @@ def test_where_one_way_tickets_alone_cannot_fit_the_tickets_of_the_groups_are_re
             == [legs[0].offer.offer_id for legs in cheapest_first(group, found[group])][: len(kept)]
         )
         assert 1 <= len(kept) < 25
+
+
+def test_only_the_first_count_of_the_bound_is_exact_and_the_offers_kept_are_the_same(monkeypatch):
+    """The plan's note tells the first count of each split; every later one asks only whether the
+    bound is passed, and the offers kept are those of counts made whole."""
+    chance = random.Random(7)
+    monkeypatch.setattr(candidates, "MOST_CANDIDATES", 12)
+    exactly, asked = candidates.count, []
+
+    def stopping(split, offers, most=None):
+        asked.append(most)
+        return exactly(split, offers, most)
+
+    reduced = 0
+    for n in range(40):
+        of, found = splits(1 + n % 4), generated(chance, 1 + n % 4)
+        asked.clear()
+        monkeypatch.setattr(candidates, "count", stopping)
+        kept = bound(of, found, cheapest_first)
+        monkeypatch.setattr(
+            candidates, "count", lambda split, offers, most=None: exactly(split, offers)
+        )
+        assert kept == bound(of, found, cheapest_first)
+
+        first, later = asked[: len(of)], asked[len(of) :]
+        assert set(first) == {None} and all(0 <= most <= 12 for most in later)
+        assert bool(later) == (kept.before is not None)
+        reduced += kept.groups_reduced
+    assert reduced
 
 
 def test_under_the_bound_nothing_is_reduced():
@@ -525,7 +620,7 @@ def test_a_split_is_any_grouping_of_the_journeys_each_group_bought_as_one_ticket
 
     assert candidate.ids == ("r", "c") and candidate.tickets == 2 and candidate.total == 40_000
     assert [leg.journey for leg in candidate.legs] == [0, 1, 2]
-    assert count(((0, 1), (2,)), found) == 1
+    assert count(((0, 1), (2,)), timed(found)) == 1
 
 
 # A wish naming the number of tickets

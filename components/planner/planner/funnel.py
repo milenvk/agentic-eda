@@ -11,6 +11,7 @@ from . import candidates, flights, stays
 from .facts import Facts, Row
 from .flights import Flights
 from .narrowing import Narrowed, hard_filter, narrow
+from .search_plan import LeftOut
 from .state import GroupOffers
 from .stays import Stays
 from .suppliers import HotelOffer
@@ -39,12 +40,27 @@ class Funnel:
     groups_reduced: bool = False
     price_check: Counter | None = None
     unavailable: str | None = None
+    # flights: how far a search cut short went; None where it was whole
+    left_out: LeftOut | None = None
+
+    def saw_every(self, level: str) -> bool:
+        """Whether code read every choice of the item at a field's level, so that a test passed
+        by none is passed by no choice at all: the search was whole and, for the whole choice
+        ("item"), the bound on candidates left no offer out before the candidates were built.
+        The choices are those of the ways of dividing the journeys tried by the Planner
+        (`candidates.splits`)."""
+        return self.left_out is None and (level == "journey" or self.before is None)
 
 
 def flights_funnel(
-    request: PlanRequested, offers: list[GroupOffers], translation: Translation | None, limit: int
+    request: PlanRequested,
+    offers: list[GroupOffers],
+    translation: Translation | None,
+    limit: int,
+    left_out: LeftOut | None,
 ) -> Funnel:
-    """The flights specialist's code between the two model calls, in order."""
+    """The flights specialist's code between the two model calls, in order; `left_out` is how far
+    the search of the offers went where it was cut short, or None."""
     splits = candidates.splits(len(request.wanted.journeys))
     grouped = by_group(offers)
     schema = flights.schema(request, splits, grouped)
@@ -53,8 +69,8 @@ def flights_funnel(
     # its own.
     named = [p.field.name for p in wishes.soft_predicates()] + [k.field.name for k in wishes.keys]
     by_tickets = "tickets" in named
-    facts = Flights(request, by_tickets)
-    funnel = Funnel(wishes, facts)
+    facts = Flights(request, by_tickets, left_out)
+    funnel = Funnel(wishes, facts, left_out=left_out)
 
     # The hard filter on the offers: a predicate leaving no candidate is set aside.
     def offers_passing(grouped, predicate):
@@ -65,17 +81,14 @@ def flights_funnel(
         }
 
     def no_candidate(grouped) -> bool:
-        return not any(candidates.count(split, grouped) for split in splits)
+        times = candidates.timed(grouped)
+        return not any(candidates.count(split, times, most=0) for split in splits)
 
     on_journeys = [p for p in wishes.hard if p.field.level == "journey"]
     passing, applied, set_aside = hard_filter(grouped, on_journeys, offers_passing, no_candidate)
     funnel.applied, funnel.set_aside = applied, set_aside
-    lines_up = (
-        "No choice of flights lines up: no flight found departs "
-        f"{_hours(candidates.SHORTEST_STOPOVER)} or more after the one before it lands."
-    )
     if no_candidate(passing):
-        funnel.unavailable = lines_up
+        funnel.unavailable = none_lines_up(funnel.saw_every("item"))
         return funnel
 
     # The bound on candidates, then every candidate, each way of buying the same flights kept.
@@ -83,7 +96,7 @@ def flights_funnel(
     funnel.before, funnel.groups_reduced = bounded.before, bounded.groups_reduced
     every = candidates.build(splits, bounded.offers)
     if not every:
-        funnel.unavailable = lines_up
+        funnel.unavailable = none_lines_up(funnel.saw_every("item"))
         return funnel
 
     # The hard filter on the candidates, then the price check among the candidates left: a
@@ -133,6 +146,18 @@ def by_group(offers: list[GroupOffers]) -> candidates.Offers:
         tuple(g.group): [candidates.legs_of(offer, tuple(g.group)) for offer in g.offers]
         for g in offers
     }
+
+
+def none_lines_up(of_every: bool) -> str:
+    """Why a plan holds no alternative where no journeys line up: in no choice, where code read
+    every choice, and otherwise in none of those compared."""
+    apart = f"departs {_hours(candidates.SHORTEST_STOPOVER)} or more after the one before it lands."
+    if of_every:
+        return f"No choice of flights lines up: no flight found {apart}"
+    return (
+        f"No choice of flights among those compared lines up: no flight in them {apart} "
+        "Not every choice of flights was compared, so another may line up."
+    )
 
 
 def _hours(minutes: int) -> str:

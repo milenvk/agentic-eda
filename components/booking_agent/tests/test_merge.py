@@ -179,7 +179,7 @@ def test_m10_on_an_item_new_a_wish_on_items_not_named_in_changed_is_refused():
     reason = refused(trip, [], [], [])
     assert reason == (
         "the wish w1 is not in `changed` saying whether it applies to item 6, new or changed: "
-        "restate it there with an answer for every item of the trip, or name it in `withdrawn` "
+        "name it there with an answer for every item of the trip, or name it in `withdrawn` "
         "if it no longer stands"
     )
     trip.merge([], [stated("w1", 4, 5, 6, items=SIX)], [])

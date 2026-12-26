@@ -440,7 +440,7 @@ async def test_a_counted_run_of_every_script_meeting_each_threshold_exits_0(
 
     assert await front_desk_eval.main(["--read", str(path)]) == 0
     printed = capsys.readouterr().out
-    assert "Count 1, action: 312 of 312 (threshold: at least 282 of 312)." in printed
+    assert "Count 1, action: 315 of 315 (threshold: at least 284 of 315)." in printed
     assert "Thresholds: met, read on a counted run of every case, three runs each." in printed
 
 
@@ -451,7 +451,7 @@ async def test_a_counted_run_of_every_script_under_a_threshold_exits_6_naming_it
     whole = a_whole_file(await a_record("F3"))
 
     for key, n, named in (
-        ("action", 31, "count 1, action"),
+        ("action", 32, "count 1, action"),
         ("content", 33, "count 2, content"),
         ("no_false_confirmation", 1, "count 4, no false confirmation"),
     ):
@@ -491,7 +491,7 @@ async def test_a_part_of_the_cases_a_development_run_and_a_dry_run_exit_0_their_
     written(path, [r for r in whole if r["case"] != "F3"])
     assert await front_desk_eval.main(["--read", str(path)]) == 0
     assert (
-        "Thresholds: not read: 309 runs of 103 of the 104 cases, where the thresholds are set "
+        "Thresholds: not read: 312 runs of 104 of the 105 cases, where the thresholds are set "
         "on 3 runs of each." in capsys.readouterr().out
     )
     written(path, [{**r, "commit": None, "development": True} for r in whole])

@@ -37,9 +37,10 @@ from conftest import (
     translated,
 )
 
-from planner import candidates
+from planner import candidates, notes
 from planner.notes import NOT_TRANSLATED
 from planner.prompts import render
+from planner.ranking import LOW_MARKS_LABEL
 
 
 # The hard filter
@@ -96,10 +97,8 @@ async def test_a_hard_predicate_leaving_nothing_is_set_aside_and_said_in_the_not
     plan = await planned(graph(model, airline, hotels), request(ROUND_TRIP))
 
     assert len(plan.alternatives) == 9  # the nonstop must applied, the other two set aside
-    assert (
-        "No choice of flights met this must of the wishes, so it was set aside: "
-        "out on the first of September (journey 1 day == 2026-09-01)."
-    ) in plan.note
+    first = "out on the first of September (journey 1 day == 2026-09-01)"
+    assert notes.set_aside("choice of flights", first, True) in plan.note
     assert "almost free (total < 1.00)" in plan.note
     assert model.variables("rank_flights")["set_aside"].count("(") == 2
 
@@ -113,8 +112,8 @@ async def test_a_must_written_twice_and_set_aside_is_said_once_in_the_note(model
 
     assert model.variables("rank_flights")["set_aside"].count("almost free") == 2
     assert plan.note == (
-        "No choice of flights met this must of the wishes, so it was set aside: "
-        "almost free (total < 1.00)."
+        "This firm requirement was set aside: almost free (total < 1.00). Firm requirements are "
+        "applied one after another, and no choice of flights still open at its turn met it."
     )
 
 
@@ -236,6 +235,29 @@ async def test_where_one_one_way_ticket_a_journey_still_makes_too_many_the_ticke
     ) in plan.note
 
 
+async def test_a_must_on_the_whole_choice_is_told_of_the_choices_built_where_the_bound_left_some_out(
+    model, airline, hotels, monkeypatch
+):
+    """A must on one journey is tested on every offer found, before the bound; one on the whole
+    choice, such as its total, on the candidates built from the offers kept."""
+    monkeypatch.setattr(candidates, "MOST_CANDIDATES", 200)
+    model.translation = translated(
+        hard=[
+            predicate("stops", ">=", "3", reading="three stops"),
+            predicate("total", "<", "1", level="item", reading="almost free"),
+        ]
+    )
+
+    plan = await planned(graph(model, airline, hotels), request(THREE))
+
+    assert "more than the 200 built for one item" in plan.note
+    for must, of_every in (
+        ("three stops (every journey stops >= 3)", True),
+        ("almost free (total < 1.00)", False),
+    ):
+        assert notes.set_aside("choice of flights", must, of_every) in plan.note
+
+
 async def test_where_the_one_way_tickets_kept_under_the_bound_never_line_up_the_plan_says_why(
     model, airline, hotels, monkeypatch
 ):
@@ -250,8 +272,9 @@ async def test_where_the_one_way_tickets_kept_under_the_bound_never_line_up_the_
 
     assert plan.alternatives == []
     assert plan.unavailable_reason == (
-        "No choice of flights lines up: no flight found departs three hours or more after the "
-        "one before it lands."
+        "No choice of flights among those compared lines up: no flight in them departs three "
+        "hours or more after the one before it lands. Not every choice of flights was compared, "
+        "so another may line up."
     )
 
 
@@ -568,8 +591,13 @@ async def test_a_soft_requirement_of_any_importance_removes_no_row_and_marks_the
         f"code kept 12 of them for the model to rank: {BEST_FIRST}."
     ) in plan.note
     lines = asked["lines"].splitlines()
+    missed = (
+        f"| breaks: nothing | {LOW_MARKS_LABEL}nonstop"
+        if importance == "low"
+        else "| breaks: nonstop"
+    )
     assert all(line.endswith("| breaks: nothing") for line in lines if "1C+" not in line)
-    assert all(line.endswith("| breaks: nonstop") for line in lines if "1C+" in line)
+    assert all(line.endswith(missed) for line in lines if "1C+" in line)
     # the cheapest, with a stop each way
     assert any(" out WW1C+" in line and " back WW1C+" in line for line in lines)
 
@@ -667,10 +695,9 @@ async def test_with_a_key_the_rows_are_listed_in_the_parties_order_and_the_codes
         asked["lines"], "R01"
     ) and "back WW1C+WW91C LIS 08:00" in line_of(asked["lines"], "R01")
     assert numbers(plan.alternatives[0]) == ("1C", "1C")  # R01 as listed
-    assert asked["listing"].startswith(
-        "The lines are in the parties' own order, as stated above: by total, lower first"
-    )
-    assert asked["listing"] in render("rank_flights", **asked)
+    assert asked["own_order"] == "by total, lower first (in bands of 2 percent)"
+    assert (asked["listed_by"], asked["compared"]) == ("", "total")
+    assert asked["own_order"] in render("rank_flights", **asked)
 
 
 async def test_the_parties_keys_order_the_rows_listed_and_the_rows_after_the_ranked(

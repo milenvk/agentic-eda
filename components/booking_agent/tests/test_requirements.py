@@ -23,6 +23,7 @@ from booking_agent.requirements import (
     revised,
     rooms,
     suggestions,
+    wishes_stated_since,
 )
 from conftest import ANNA, DAVID, J, P, budget, d, flights, limit, stay, trip, usd
 from travel_agency.events.booking import BrokenLimit, Items, WholeTrip, Wish
@@ -455,6 +456,58 @@ def test_each_limit_passed_at_the_approval_stands_for_its_own_end_and_budget():
     assert passed_and_unchanged(asked, [passed("stay")]) == {(on("stay"), "at_most")}
     both = [passed("stay"), passed("everything", amount=usd(3000))]
     assert len(passed_and_unchanged(asked, both)) == 2
+
+
+# --- the wishes stated since an approval, by the items they apply to
+
+
+def asked(id: str, words: str, *items: int, strength: str = "important", by=(ANNA,)) -> Wish:
+    """A wish on the items named, or on the whole trip where none is."""
+    where = Items(kind="items", items=list(items)) if items else WholeTrip(kind="trip")
+    return Wish(id=id, words=words, asked_by=list(by), applies_to=where, strength=strength)
+
+
+QUIET = asked("w1", "a quiet hotel", 2, 3)
+
+
+@pytest.mark.parametrize(
+    ("in_force", "since"),
+    [
+        ([QUIET, asked("w2", "a pool", 3)], {3: ("w2",)}),
+        ([asked("w1", "a quiet hotel by the river", 2, 3)], {2: ("w1",), 3: ("w1",)}),
+        ([asked("w1", "a quiet hotel", 2, 3, strength="must")], {2: ("w1",), 3: ("w1",)}),
+        ([asked("w1", "a quiet hotel", 2, 3, 4)], {4: ("w1",)}),
+        (
+            [asked("w1", "a quiet hotel", 1, 2, 3), asked("w2", "a pool", 1), asked("w3", "a", 1)],
+            {1: ("w1", "w2", "w3")},
+        ),
+    ],
+    ids=["another wish", "other words", "another strength", "another item", "several on one item"],
+)
+def test_a_wish_is_stated_since_on_an_item_where_none_of_its_id_words_and_strength_applied(
+    in_force, since
+):
+    assert wishes_stated_since([QUIET], in_force) == since
+
+
+@pytest.mark.parametrize(
+    "in_force",
+    [
+        [QUIET],
+        [asked("w1", "a quiet hotel", 3)],
+        [asked("w1", "a quiet hotel", 3, 2, by=(DAVID, ANNA))],
+        [QUIET, asked("w2", "at most two hotels")],
+        [asked("w1", "a quiet hotel")],
+        [],
+    ],
+    ids=["untouched", "off an item", "asked by another too", "on the trip", "now the trip", "gone"],
+)
+def test_no_item_is_asked_about_by_a_wish_untouched_or_withdrawn_or_on_the_whole_trip(in_force):
+    assert wishes_stated_since([QUIET], in_force) == {}
+
+
+def test_a_wish_on_the_whole_trip_applied_to_an_item_since_is_stated_since():
+    assert wishes_stated_since([asked("w1", "quiet")], [asked("w1", "quiet", 2)]) == {2: ("w1",)}
 
 
 # --- the dates and the rooms changed since the approval

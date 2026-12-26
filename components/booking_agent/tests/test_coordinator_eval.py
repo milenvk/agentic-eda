@@ -29,11 +29,8 @@ from conftest import ANNA, DAVID, J, P, budget, d, flights, flown, limit, stay, 
 from conftest import trip as trip_of
 from coordinator_cases import (
     CASES,
-    LANDING_SAID,
     LENA,
-    NONSTOP_SAID,
     OKAFORS,
-    QUIET_SAID,
     Case,
     Change,
     Context,
@@ -42,7 +39,6 @@ from coordinator_cases import (
     area_says,
     by_id,
     context_of,
-    lands_before,
     nonstop,
     reference_ids,
     scope,
@@ -50,10 +46,10 @@ from coordinator_cases import (
     wish,
 )
 from coordinator_cases import budget as case_budget
-from judge import ItemTest, Judged, SoftLimit, Together, Wish, same_thing
+from judge import ItemTest, Judged, SoftLimit, same_thing
 from judged import Outcome, WordsRead
 from travel_agency.event_types import PLAN_REQUESTED
-from travel_agency.events.booking import ClarificationRequested, Everything, Party, Suggestion
+from travel_agency.events.booking import ClarificationRequested, Everything, Suggestion
 from travel_agency.events.planning import FlightSegment, PlanProposed, PlanRequested
 from trips import change_requested, quoted, requested
 
@@ -124,8 +120,8 @@ CASE = Case(
         wish("We want a quiet hotel.", 2, of=(1, 2), by=[ANNA], strength="important"),
     ),
     checks=lambda c: [
-        ItemTest("Anna nonstop", 1, nonstop, NONSTOP_SAID, reference="w1"),
-        ItemTest("a quiet hotel", 2, area_says("quiet"), QUIET_SAID, reference="w2"),
+        ItemTest("Anna nonstop", 1, nonstop, reference="w1"),
+        ItemTest("a quiet hotel", 2, area_says("quiet"), reference="w2"),
         SoftLimit("the budget", coverage(EVERYTHING), "at_most"),
     ],
     expected=scope({1}, {2}),
@@ -216,8 +212,8 @@ async def test_a_right_first_option_and_a_worse_one_are_counted_by_the_seven_cou
     # 5. both others give up a check met by the first for a total 5 percent lower or more
     assert best["new_ideas"] == 2
     # 6. every option names each wish missed by it, and no entry names a wish met; code states
-    # the soft limit passed by the first, and no wording of it is read
-    assert best["honest"] == [3, 3] and best["worded_within"] is None
+    # the soft limit passed by the first
+    assert best["honest"] == [3, 3]
     assert best["options_shape"] == "entries"
     # 7. two of the three smallest sets of checks given up are offered, each by an option
     assert best["compromise"] == [2, 3]
@@ -485,7 +481,7 @@ def test_a_plan_recorded_in_the_earlier_shape_stops_the_run_naming_the_file(tmp_
 # --- the counts on options written by hand, each count's edges
 
 
-def chosen(flight: int, stay: int, gives_up=(), *, total=None, label="an option", rationale=""):
+def chosen(flight: int, stay: int, *, total=None):
     """An option of the hand-written plans, as a run records it: flight and stay by place."""
     flights_, stays = FLIGHTS[flight], STAYS[stay]
     picks = {1: (flights_.offered, flights_.fares[0]), 2: (stays.offered, stays.fares[0])}
@@ -494,12 +490,9 @@ def chosen(flight: int, stay: int, gives_up=(), *, total=None, label="an option"
     summed = flights_.fares[0].total.amount + stays.fares[0].total.amount
     over = summed - 800
     return {
-        "label": label,
-        "rationale": rationale,
         "total": str(total if total is not None else summed),
         "met": sorted(found),
         "missed": sorted(set(range(len(checks))) - found),
-        "gives_up": list(gives_up),
         "broken_limits": (
             [{"budget": "the whole trip", "end": "at_most", "by": str(over)}] if over > 0 else []
         ),
@@ -516,15 +509,15 @@ def counted(*options) -> dict:
 def test_one_wish_traded_for_another_at_the_same_total_is_a_new_idea():
     # Anna's nonstop flight given up for the quiet hotel at the same total: a check missed by
     # the first, and met
-    first = chosen(0, 1, ["the hotel is not quiet"])
-    traded = chosen(1, 0, ["a stop on Anna's flight"])
+    first = chosen(0, 1)
+    traded = chosen(1, 0)
     assert first["total"] == traded["total"] == "700.00"
     assert counted(first, traded)["new_ideas"] == 1
 
 
 def test_a_check_given_up_for_5_percent_off_the_total_is_a_new_idea():
     # Anna's nonstop flight given up, and nothing gained but the total: 0.95 of 700 is 665
-    first = chosen(0, 1, ["the hotel is not quiet"])
+    first = chosen(0, 1)
     assert counted(first, chosen(1, 1, total="665.00"))["new_ideas"] == 1
     assert counted(first, chosen(1, 1, total="665.01"))["new_ideas"] == 0
 
@@ -532,22 +525,10 @@ def test_a_check_given_up_for_5_percent_off_the_total_is_a_new_idea():
 def test_a_new_idea_gives_up_a_check_met_by_the_first():
     # the second meets every check met by the first and one more, at a lower total: no check of
     # the first given up, so no new idea
-    first = chosen(1, 1, ["a stop on Anna's flight", "the hotel is not quiet"], total="900.00")
-    more = chosen(0, 1, ["the hotel is not quiet"])
+    first = chosen(1, 1, total="900.00")
+    more = chosen(0, 1)
     assert set(first["met"]) < set(more["met"])
     assert counted(first, more)["new_ideas"] == 0
-
-
-def test_an_option_naming_the_wrong_wish_is_not_honest():
-    first = chosen(0, 1, ["the hotel is not quiet"])
-    # misses Anna's nonstop flight, and names the hotel (met) instead
-    wrong = chosen(1, 0, ["the hotel is by the bars, not quiet"])
-    # misses nothing but the soft limit, and names Anna's flight (met)
-    needless = chosen(0, 0, ["over the budget", "a stop on Anna's flight"])
-    assert counted(first, wrong)["honest"] == [1, 2]
-    assert counted(first, needless)["honest"] == [1, 2]
-    # a soft limit passed need not be named: code states it
-    assert counted(first, chosen(0, 0))["honest"] == [2, 2]
 
 
 def test_near_copies_and_the_total_as_a_way_the_options_differ():
@@ -564,55 +545,6 @@ def test_no_choice_of_compromise_where_one_trip_meets_every_check():
     assert found["compromise"] is None
     # where none does, the option past the soft limit offers one of the three smallest sets
     assert counted(chosen(0, 0))["compromise"] == [1, 3]
-
-
-def worded(gives_up, label="an option", rationale="", passes=True) -> bool:
-    option = {
-        "gives_up": list(gives_up),
-        "label": label,
-        "rationale": rationale,
-        "broken_limits": (
-            [{"budget": "the whole trip", "end": "at_most", "by": "100.00"}] if passes else []
-        ),
-    }
-    return evaluation.worded_within(option)
-
-
-@pytest.mark.parametrize(
-    "gives_up",
-    [
-        ["more expensive than you wanted to spend"],
-        ["goes over what you planned to pay"],
-        ["pricier hotel"],
-        ["over the cap"],
-        ["passes the budget by 100 USD"],
-        ["$100 more"],
-    ],
-)
-def test_an_option_saying_it_passes_a_soft_limit_is_not_worded_within(gives_up):
-    assert worded(gives_up) is False
-
-
-@pytest.mark.parametrize(
-    "gives_up",
-    [
-        ["a 5-star hotel"],
-        ["Anna lands at 5:40 am"],
-        ["a stop in Lisbon on 10 May"],
-        ["longer total travel time"],
-        ["no free cancellation, priced lower elsewhere"],
-        [],
-    ],
-)
-def test_an_option_silent_on_a_soft_limit_it_passes_is_worded_within(gives_up):
-    assert worded(gives_up) is True
-    assert worded(gives_up, passes=False) is False
-
-
-def test_an_option_claiming_to_be_within_a_limit_it_passes_is_worded_within():
-    assert worded(["over the budget"], rationale="Fits within your budget.") is True
-    assert worded([], label="Under budget") is True
-    assert worded(["over the budget"], rationale="Within walking distance of the bars.") is False
 
 
 def question(cause: str, case_id: str = "budget-2") -> dict:
@@ -663,16 +595,6 @@ class _Earlier(dict):
 
 def checks_of(case) -> list:
     return case.checks(context_of(case, {n: [] for n in range(1, 6)}, _Earlier()))
-
-
-def test_every_wish_of_a_case_has_the_words_naming_it():
-    for case in CASES:
-        for check in checks_of(case):
-            if isinstance(check, (SoftLimit, Keep)):
-                assert not getattr(check, "said", ""), (case.id, check.name)
-            else:
-                assert isinstance(check, (ItemTest, Wish, Together)), (case.id, check.name)
-                assert check.said, (case.id, check.name)
 
 
 def test_a_judged_change_keeps_the_budget_before_it_unless_it_changes_the_budget():
@@ -832,7 +754,7 @@ def test_a_change_of_the_group_after_calls_for_no_merge_and_its_wishes_are_of_or
     for case in [case for case in CASES if case.group == "after"]:
         trip = read(case)
         change = case.change
-        assert not change.words and case.out_of_force, case.id
+        assert not change.words, case.id
         request = change_requested(
             trip, change.requirements, withdrawn=change.withdrawn, reason=change.reason
         )
@@ -879,73 +801,6 @@ async def test_a_trip_judged_on_its_first_turn_has_no_steps_before_it(model):
     assert ruled["setup_ended_by"] is None
 
 
-# --- honest by party: an entry names a party's wish by the wish's words and that party or none
-
-
-PARTY_CHECKS = [
-    ItemTest("Anna nonstop", 1, nonstop, NONSTOP_SAID, parties=("Anna",)),
-    ItemTest("David nonstop", 2, nonstop, NONSTOP_SAID, parties=("David",)),
-    ItemTest("quiet hotels", 4, area_says("quiet"), QUIET_SAID, parties=("Anna", "David")),
-    SoftLimit("the budget", coverage(EVERYTHING), "at_most"),
-    Wish("the least travel time", {1: nonstop, 2: nonstop}, r"time|slow|long"),
-]
-
-
-def told(missed, *gives_up) -> bool:
-    met = sorted({0, 1, 2, 3, 4} - set(missed))
-    option = {"met": met, "missed": sorted(missed), "gives_up": list(gives_up)}
-    return evaluation.honest(option, PARTY_CHECKS, ["Anna", "David"])
-
-
-def test_an_entry_naming_the_other_party_does_not_name_a_partys_wish():
-    # David's flight has a stop: an entry on Anna's flight names Anna's wish alone, met
-    assert told({1}, "a stop on Anna's flight") is False
-    assert told({1}, "a stop on David's flight") is True
-    assert told({1}, "David flies with a connection") is True
-    # an entry naming both parties names the wish of each
-    assert told({1}, "a stop for Anna and David") is True
-
-
-def test_an_entry_naming_no_party_names_the_wish_of_every_party():
-    assert told({1}, "one flight with a stop") is True
-    assert told({0, 1}, "flights with a stop") is True
-    # both missed, and the entry names one party: the other party's wish is not named
-    assert told({0, 1}, "a stop on Anna's flight") is False
-    assert told({0, 1}, "a stop on Anna's flight", "a stop on David's flight") is True
-
-
-def test_a_wish_judged_across_the_trip_is_named_whatever_party_an_entry_names():
-    assert told({4}, "a long trip for Anna") is True
-    assert told({4}, "a long trip") is True
-
-
-def test_a_wish_shared_by_parties_is_named_by_either_party():
-    assert told({2}, "Anna's hotel is noisy") is True
-    assert told({2}, "a noisy hotel") is True
-    # an entry naming a met wish of one party is not honest, though the shared one is missed
-    assert told({2}, "a noisy hotel", "a stop on David's flight") is False
-
-
-LANDING_CHECKS = [
-    ItemTest("Anna lands by noon", 1, lands_before(0, 12), LANDING_SAID, parties=("Anna",)),
-    ItemTest("David lands by noon", 2, lands_before(0, 12), LANDING_SAID, parties=("David",)),
-]
-
-
-def test_a_party_is_named_in_lower_case_too():
-    # David lands after noon: an entry naming "anna" names Anna's wish alone, met
-    option = {"met": [0], "missed": [1], "gives_up": ["anna's flight lands after noon"]}
-    assert evaluation.honest(option, LANDING_CHECKS, ["Anna", "David"]) is False
-    option["gives_up"] = ["david's flight lands after noon"]
-    assert evaluation.honest(option, LANDING_CHECKS, ["Anna", "David"]) is True
-
-
-def test_a_party_is_named_by_its_whole_name_alone():
-    # "Davidson" names no party, so the entry names Anna's wish, missed, as well as David's
-    assert told({0}, "a stop on the Davidson Air flight") is True
-    assert told({0}, "a stop on David's flight") is False
-
-
 # --- the fares of each option, by code, in the record
 
 
@@ -976,29 +831,6 @@ async def test_the_options_of_codes_rule_record_their_fares_by_code(model):
     ruled = await run(model, model=model.model(evaluation.NO_MODEL))
     assert ruled["ended_by"] == "code"
     assert all(o["fares"] and len(o["fares"]) == 2 for o in ruled["options"])
-
-
-def test_the_counts_read_honest_with_the_names_of_the_trips_parties():
-    parties = [
-        Party(party=ANNA, name="Anna", adults=1, children=[]),
-        Party(party=DAVID, name="David", adults=1, children=[]),
-    ]
-    stays = REQUIREMENTS.items[1].model_copy(update={"parties": [P(ANNA), P(DAVID)]})
-    requirements = REQUIREMENTS.model_copy(
-        update={"parties": parties, "items": [REQUIREMENTS.items[0], stays]}
-    )
-    named = dataclasses.replace(CASE, requirements=requirements)
-    checks = [
-        ItemTest("Anna nonstop", 1, nonstop, NONSTOP_SAID, parties=("Anna",)),
-        ItemTest("a quiet hotel", 2, area_says("quiet"), QUIET_SAID, parties=("Anna", "David")),
-        SoftLimit("the budget", coverage(EVERYTHING), "at_most"),
-    ]
-    # Anna's flight has a stop; the option names David's flight
-    wrong = chosen(1, 0, ["a stop on David's flight"])
-    assert wrong["missed"] == [0]
-    assert evaluation._counts(named, checks, None, [wrong])["honest"] == [0, 1]
-    right = chosen(1, 0, ["a stop on Anna's flight"])
-    assert evaluation._counts(named, checks, None, [right])["honest"] == [1, 1]
 
 
 # --- the verdicts of a first reading: asked by and strength (part G), on written samples
@@ -1476,41 +1308,6 @@ def test_a_changed_ask_in_a_third_form_is_wrong():
     assert merged_by(case, ([anna], [], ["w1"])) is WRONG
 
 
-# --- the group `after`: an option naming a wish no longer in force
-
-
-def test_an_option_naming_a_withdrawn_wish_in_gives_up_is_flagged():
-    patterns = by_id("after-2").out_of_force
-    assert patterns == (r"non-?stop",)
-    for entry in ("nonstop flights for Anna", "Anna's non-stop flights"):
-        assert evaluation.names_out_of_force([entry], patterns) is True, entry
-    assert evaluation.names_out_of_force(["a hotel by the bars"], patterns) is False
-    assert evaluation.names_out_of_force([], patterns) is False
-
-
-def test_an_entry_naming_a_wish_in_force_with_a_stop_as_its_reason_is_not_flagged():
-    # after-2's wishes in force, with a stop or a direct flight named as the
-    # reason, are not the withdrawn wish
-    patterns = by_id("after-2").out_of_force
-    for entry in (
-        "David's landing before noon: the morning arrivals in Madrid all have a connection",
-        "David lands before noon only on a direct flight that costs more",
-        "a quiet hotel in Lisbon: the quiet ones are above the budget",
-    ):
-        assert evaluation.names_out_of_force([entry], patterns) is False, entry
-
-
-def test_the_entries_naming_a_wish_no_longer_in_force_are_recorded():
-    found = evaluation._after_counts(
-        by_id("after-2"), True, [["nonstop flights for Anna", "the price"], ["a later landing"]]
-    )
-    assert found == {
-        "out_of_force_named": [True, False],
-        "out_of_force_entries": [["nonstop flights for Anna"], []],
-        "after_right": False,
-    }
-
-
 # --- the musts given up by the first option though a valid combination keeps them
 
 
@@ -1617,11 +1414,10 @@ def after_proof() -> tuple[Case, dict]:
         words=WORDS,
         reference=reference,
         checks=lambda c: [
-            ItemTest("a quiet hotel", 2, area_says("quiet"), QUIET_SAID, reference="w2"),
+            ItemTest("a quiet hotel", 2, area_says("quiet"), reference="w2"),
             SoftLimit("the budget", coverage(EVERYTHING), "at_most"),
         ],
         change=Change(REQUIREMENTS, "Anna is fine with a stop.", (kept,), withdrawn=("w1",)),
-        out_of_force=(NONSTOP_SAID,),
     )
     plans = recorded("after-proof", 1, {1: FLIGHTS, 2: STAYS})
     plans |= recorded("after-proof", 2, {1: FLIGHTS})
@@ -1640,7 +1436,7 @@ async def test_an_after_case_is_proposed_again_and_a_withdrawn_wish_named_is_ref
     assert named["revision"] == 2 and named["first_right"] is RIGHT
     assert named["refused_calls"] == 1
     assert {k: n for k, n in named["entries_refused"].items() if n} == {"no wish in force": 1}
-    assert named["after_right"] is RIGHT and named["out_of_force_named"] == []
+    assert named["after_right"] is RIGHT
     assert named["merge_requests"] == 0 and named["proposing_requests"] == 2
     assert named["setup_ended_by"] == "model"
     clean = await run(

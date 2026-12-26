@@ -1,11 +1,11 @@
-The parties' wishes that apply to this item:
+The parties' wishes for this item:
 {applying}
 
-No wish of the parties applies to this item.
+The parties have no wish for this item by itself.
 
-The parties' wishes that are judged across several items together, not on this item alone:
+The parties' wishes judged across several items together, not on this item alone:
 {across}
 
-{wish} (a must)
+{wish} (a must, which is firm)
 
-{wish} (nice to have)
+{wish} (nice to have, a liking)

@@ -36,15 +36,20 @@ On a trip approved earlier and changed since, the first option is judged in two 
 (`closeness`, `closest`): first the wishes, then the nearness to the option approved. The checks
 of the wishes are every check but a `Keep`, which states a pick of the earlier choice kept and
 nothing asked by the parties. Among the valid combinations meeting the most of them, the right
-ones keep the flights or the hotel of the most items of the earlier choice exactly as approved
-(`same_thing`), among those the flights or the hotel of the most items on whatever days and with
-whatever rooms (`same_on_any_days`), and among those the terms of the most items (`same_terms`).
-The second count holds the items of the first too, and is taken only where the parties changed the
-dates or the rooms of the trip since the approval (`dates_or_rooms_changed`): the hotel approved
-with a night added comes before another hotel. Where they changed neither, it is 0 for every
-combination, since a pick merely sold out is not to be moved to another day unasked. A total is no
-part of the verdict. Each fact is read here from the fields of the requirements, of a pick and of
-its fare, sharing no code with the agent's own answers.
+ones keep the most units of the earlier choice exactly as approved (`things`), among those the most
+on whatever days and with whatever rooms (`things_on_any_days`), and among those the terms of the
+most items (`same_terms`). A unit is one journey of a flights item, or one stay (`Unit`): with the
+flight home replaced, the flight out still counts as kept, so a ticket keeping it comes before a
+cheaper one replacing both. A journey is compared with the journey of the same number in the same
+item of the earlier choice, and one with no such counterpart counts for nothing. The terms are
+counted by item, whole or not at all: a customer free to change one flight of a ticket out and home
+has little of what was approved, so a ticket flexible on one of its flights counts as a ticket
+flexible on neither. The second count holds the units of the first too, and is taken only where the
+parties changed the dates or the rooms of the trip since the approval (`dates_or_rooms_changed`):
+the hotel approved with a night added comes before another hotel. Where they changed neither, it is
+0 for every combination, since a pick merely sold out is not to be moved to another day unasked. A
+total is no part of the verdict. Each fact is read here from the fields of the requirements, of a
+pick and of its fare, sharing no code with the agent's own answers.
 
 The parties may have approved a pick knowing that it fails one of their wishes. The rule for such
 a wish, in full: on an item whose earlier pick failed it, the wish counts as met by a combination
@@ -63,6 +68,10 @@ raises it again: two facts of the case, neither read from words. So:
   or hotel are gone, no combination keeps them, and the wish counts in full;
 - a pick kept through a change of the trip's dates or rooms is excused as before: without it, the
   hotel approved with a night added would come after another one meeting the wish;
+- a pick is a stay or a single journey, so it is kept whole or not at all. A pick of several
+  journeys failing a wish settled is refused with an error: with one of its journeys kept and
+  another replaced, the excuse holds only where the journey failing the wish is kept, and no field
+  of a check tells which one that is;
 - a wish raised again, a wish added since, and the words of a rejection count in full.
 
 The parties may have approved an option passing a soft limit too, the limit shown as passed. Such
@@ -84,7 +93,7 @@ from collections import Counter
 from collections.abc import Callable, Hashable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, fields, replace
 from decimal import Decimal
-from typing import get_args
+from typing import Literal, get_args
 
 from booking_agent.combinations import Limits, _Trip  # the agent's own build, read here
 from booking_agent.requirements import Coverage, Limit, budget_on, covered, coverage
@@ -100,20 +109,22 @@ FareTest = Callable[[object, Fare], bool]
 # A fact read from the same input.
 Fact = Callable[[object, Fare], Hashable]
 
+# A part of an option approved, kept or replaced alone: a journey of a flights item, by its number,
+# or an item's stay.
+Unit = int | Literal["stay"]
+
 
 @dataclass(frozen=True)
 class ItemTest:
-    """A test of one item's chosen fare. `said` holds the words naming it in an option's
-    `gives_up`, as a regular expression read with no regard to case; `parties` holds the names
-    of the parties holding the wish, none for a wish judged across the trip; `reference` names
-    its reference wish in force by id, or None for an earlier pick or rejection check; `settled`
-    holds the items with the wish settled by the approval: it was in force when the parties
-    approved the item's pick, and nothing said since raises it again."""
+    """A test of one item's chosen fare. `parties` holds the names of the parties holding the
+    wish, none for a wish judged across the trip; `reference` names its reference wish in force
+    by id, or None for an earlier pick or rejection check; `settled` holds the items with the
+    wish settled by the approval: it was in force when the parties approved the item's pick, and
+    nothing said since raises it again."""
 
     name: str
     item: int
     test: FareTest = field(compare=False)
-    said: str = ""
     parties: tuple[str, ...] = ()
     reference: str | None = None
     settled: frozenset[int] = frozenset()
@@ -131,18 +142,17 @@ class ItemTest:
 class Keep(ItemTest):
     """A pick of the earlier choice kept, on a reopened trip: the fare approved, or, where that
     fare is gone or its days are changed, its flights or its hotel. It is reported apart from the
-    wishes, with no words naming it in `gives_up`, and is no wish in the verdict of the first
-    option (`closest`)."""
+    wishes, named by no entry of `gives_up`, and is no wish in the verdict of the first option
+    (`closest`)."""
 
 
 @dataclass(frozen=True)
 class Wish:
-    """A wish over several items: it holds when each named item's fare passes its test. `said`,
+    """A wish over several items: it holds when each named item's fare passes its test.
     `parties`, `reference` and `settled` are as for `ItemTest`."""
 
     name: str
     tests: Mapping[int, FareTest] = field(compare=False)
-    said: str = ""
     parties: tuple[str, ...] = ()
     reference: str | None = None
     settled: frozenset[int] = frozenset()
@@ -161,7 +171,6 @@ class Together:
     name: str
     facts: Mapping[int, Fact] = field(compare=False)
     holds: Callable[[Mapping[int, Hashable]], bool] = field(compare=False)
-    said: str = ""
     parties: tuple[str, ...] = ()
     reference: str | None = None
     settled: frozenset[int] = frozenset()
@@ -404,10 +413,10 @@ def judge(
 @dataclass(frozen=True, order=True)
 class Closeness:
     """The measure of one combination against the earlier choice, compared field by field in this
-    order: the checks of the wishes met, the items keeping their flights or their hotel exactly as
-    approved, the items keeping them on whatever days and with whatever rooms (those kept exactly
-    among them; 0 where the parties changed no date and no room since), and the items keeping their
-    terms."""
+    order: the checks of the wishes met, the journeys and stays kept exactly as approved, those kept
+    on whatever days and with whatever rooms (those kept exactly among them; 0 where the parties
+    changed no date and no room since), and the items keeping their terms. A ticket out and home
+    counts for up to two in the second and the third, and for one at most in the last."""
 
     wishes: int
     things: int
@@ -469,41 +478,61 @@ def _dates_and_rooms(item: TripItem) -> tuple:
 
 
 def same_thing(earlier: tuple[object, Fare]) -> FareTest:
-    """The flights or the hotel of an earlier pick, at any fare: the same flight numbers on the
-    same days for every journey, or the same hotel on the same dates with the same rooms."""
-    thing = _thing(earlier[0])
-    return lambda offered, fare: _thing(offered) == thing
+    """An earlier pick kept whole, at any fare: every journey as approved, or the stay
+    (`things`)."""
+    return _whole(things, earlier)
 
 
 def same_on_any_days(earlier: tuple[object, Fare]) -> FareTest:
-    """The flights or the hotel of an earlier pick on whatever days: the same carrier and number
-    of every segment of every journey, or the same hotel of the same city, with whatever rooms."""
-    thing = _thing_on_any_days(earlier[0])
-    return lambda offered, fare: _thing_on_any_days(offered) == thing
+    """An earlier pick kept whole on whatever days and with whatever rooms, at any fare: every
+    journey, or the stay (`things_on_any_days`)."""
+    return _whole(things_on_any_days, earlier)
 
 
 def same_terms(earlier: tuple[object, Fare]) -> FareTest:
-    """The terms of an earlier pick, on whatever flights or hotel: for each journey the fare
+    """The terms of an earlier pick, on whatever flights or hotel: for every journey the fare
     conditions of its ticket, or the stay's rate plan."""
     terms = _terms(earlier[1])
     return lambda offered, fare: _terms(fare) == terms
 
 
-def _thing(offered) -> tuple:
-    if offered.kind == "flights":
-        return tuple(
-            tuple((s.carrier, s.number, s.departs.date()) for s in journey.segments)
-            for journey in offered.journeys
-        )
-    return offered.hotel, offered.check_in, offered.check_out, offered.rooms
+def _whole(read: Callable[[object, Fare], dict[Unit, Hashable]], earlier) -> FareTest:
+    approved = read(*earlier)
+    return lambda offered, fare: read(offered, fare) == approved
 
 
-def _thing_on_any_days(offered) -> tuple:
+def unit_by_unit(
+    read: Callable[[object, Fare], dict[Unit, Hashable]], earlier: tuple[object, Fare]
+) -> dict[Unit, FareTest]:
+    """For each unit of an earlier pick, a test of the same fact in the same unit of another:
+    failed where the other has no such unit."""
+
+    def same(unit: Unit, approved: Hashable) -> FareTest:
+        return lambda offered, fare: read(offered, fare).get(unit) == approved
+
+    return {unit: same(unit, approved) for unit, approved in read(*earlier).items()}
+
+
+def things(offered, fare: Fare) -> dict[Unit, Hashable]:
+    """The flights or the hotel of a pick, unit by unit: the carrier, the number and the day of
+    every segment of each journey, or the hotel with its dates and its rooms."""
     if offered.kind == "flights":
-        return tuple(
-            tuple((s.carrier, s.number) for s in journey.segments) for journey in offered.journeys
-        )
-    return offered.city, offered.hotel
+        return {
+            each.journey: tuple((s.carrier, s.number, s.departs.date()) for s in each.segments)
+            for each in offered.journeys
+        }
+    return {"stay": (offered.hotel, offered.check_in, offered.check_out, offered.rooms)}
+
+
+def things_on_any_days(offered, fare: Fare) -> dict[Unit, Hashable]:
+    """The flights or the hotel of a pick, unit by unit, but for its days and its rooms: the carrier
+    and the number of every segment of each journey, or the hotel and its city."""
+    if offered.kind == "flights":
+        return {
+            each.journey: tuple((s.carrier, s.number) for s in each.segments)
+            for each in offered.journeys
+        }
+    return {"stay": (offered.city, offered.hotel)}
 
 
 def _terms(fare: Fare) -> dict[int, str] | str:
@@ -540,8 +569,10 @@ def closest(
     none is valid. An option is right when its own measure (`closeness`) equals it. `moved` is as
     for `closeness`. Raises `NotJudged` past a limit.
 
-    The largest sets of checks met are enough to find it, since a set holding another measures no
-    less in any of the four counts."""
+    The largest sets of checks met are enough to find it. Each of the four counts is the number met
+    of checks of its own, so a set holding another measures no less in any of them. For the journeys
+    and stays kept this rests on one check for each unit: a single check of a whole ticket
+    would tell a combination keeping one of its journeys from one keeping neither in no set."""
     measured = _measured(requirements, checks, earlier, moved)
     judged = judge(requirements, plans, [check for _, check in measured], limits=limits)
     return max((_closeness(measured, found) for found in judged.sets), default=None)
@@ -552,7 +583,8 @@ def as_approved(
 ) -> list[Check]:
     """The checks, each in its place: a wish settled for an item whose earlier pick failed it
     counts as met by the flights or the hotel of that pick, on whatever days where `moved` (as for
-    `closeness`), and a soft limit settled by every combination."""
+    `closeness`), and a soft limit settled by every combination. Raises `ValueError` for a wish
+    settled for an item whose pick of several journeys failed it."""
     return [_as_approved(check, earlier, moved) for check in checks]
 
 
@@ -561,11 +593,21 @@ def _as_approved(check: Check, earlier: Mapping[int, tuple[object, Fare]], moved
         return check
     if isinstance(check, SoftLimit):
         return Wish(check.name, {})  # a wish testing no item is met by every combination
-    same = same_on_any_days if moved else same_thing
-    kept = {n: same(earlier[n]) for n in check.settled}
     if isinstance(check, Together):
-        if check.settled != check.items or check.met_by(earlier):
-            return check
+        failed = check.items if check.settled == check.items and not check.met_by(earlier) else ()
+    else:
+        failed = [n for n in check.settled if not check.tests[n](*earlier[n])]
+    for n in failed:
+        if (journeys := len(things(*earlier[n]))) > 1:
+            raise ValueError(
+                f"{check.name!r} is settled for item {n}, whose earlier pick failed it on a ticket "
+                f"of {journeys} journeys, and no field tells which of them the wish speaks of"
+            )
+    same = same_on_any_days if moved else same_thing
+    kept = {n: same(earlier[n]) for n in failed}
+    if not kept:
+        return check
+    if isinstance(check, Together):
 
         def fact(n: int) -> Fact:
             return lambda offered, fare: (check.facts[n](offered, fare), kept[n](offered, fare))
@@ -580,10 +622,7 @@ def _as_approved(check: Check, earlier: Mapping[int, tuple[object, Fare]], moved
     def either(test: FareTest, same: FareTest) -> FareTest:
         return lambda offered, fare: test(offered, fare) or same(offered, fare)
 
-    tests = {
-        n: either(test, kept[n]) if n in kept and not test(*earlier[n]) else test
-        for n, test in check.tests.items()
-    }
+    tests = {n: either(test, kept[n]) if n in kept else test for n, test in check.tests.items()}
     return Wish(check.name, tests)
 
 
@@ -594,21 +633,22 @@ def _measured(
     moved: bool,
 ) -> list[tuple[str, Check]]:
     """The checks counted, each beside the field of `Closeness` counting it: those of the
-    wishes, as the approval leaves them, and for each item of the earlier choice still in the trip
-    its thing, its thing on whatever days where `moved`, and its terms."""
+    wishes, as the approval leaves them; for each journey and each stay of the earlier choice, in
+    an item still in the trip, one on its flights or hotel, and one on the same on whatever days
+    where `moved`; and for each such item one on its terms."""
     kept = sorted({item.item for item in requirements.items} & set(earlier))
     wishes = [check for check in checks if not isinstance(check, Keep)]
+    on_any_days = [("things_on_any_days", things_on_any_days)] if moved else []
+    counted = [("things", things), *on_any_days]
     return [
         *(("wishes", check) for check in as_approved(wishes, earlier, moved=moved)),
-        *(("things", ItemTest(f"thing {n}", n, same_thing(earlier[n]))) for n in kept),
         *(
-            (
-                "things_on_any_days",
-                ItemTest(f"thing {n} on any days", n, same_on_any_days(earlier[n])),
-            )
-            for n in (kept if moved else ())
+            (count, ItemTest(f"{count}: item {n}, {unit}", n, test))
+            for count, read in counted
+            for n in kept
+            for unit, test in unit_by_unit(read, earlier[n]).items()
         ),
-        *(("terms", ItemTest(f"terms {n}", n, same_terms(earlier[n]))) for n in kept),
+        *(("terms", ItemTest(f"terms: item {n}", n, same_terms(earlier[n]))) for n in kept),
     ]
 
 

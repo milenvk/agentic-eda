@@ -8,6 +8,7 @@ from pydantic import ValidationError
 from planner.fields import Field, Schema
 from planner.facts import Row, variant_codes
 from planner.ranking import (
+    LOW_MARKS_LABEL,
     RANKED_AT_MOST,
     Ranked,
     Ranking,
@@ -116,7 +117,7 @@ def test_code_marks_a_row_with_each_soft_requirement_broken_naming_the_fares_whe
         ),
         SoftText(
             text="nonstop",
-            importance="low",
+            importance="high",
             predicate=PredicateText(
                 level="journey",
                 journey=None,
@@ -135,10 +136,59 @@ def test_code_marks_a_row_with_each_soft_requirement_broken_naming_the_fares_whe
     row = Row("a", {"BASIC": {"price": 15_000, "stops": 1}, "FLEX": {"price": 25_000, "stops": 1}})
     clean = Row("b", {"BASIC": {"price": 15_000, "stops": 0}})
 
-    assert (
-        marks(row, wishes.soft_predicates(), passes) == "breaks: at most 200 (FLEX only); nonstop"
+    assert marks(row, wishes.soft, passes) == "breaks: at most 200 (FLEX only); nonstop"
+    assert marks(clean, wishes.soft, passes) == "breaks: nothing"
+
+
+DEAR_WITH_A_STOP = Row(
+    "a", {"BASIC": {"price": 15_000, "stops": 1}, "FLEX": {"price": 25_000, "stops": 1}}
+)
+CHEAP_AND_NONSTOP = Row("b", {"BASIC": {"price": 15_000, "stops": 0}})
+
+
+def marked(row: Row, **importance: str) -> str:
+    """The marks of a row against a total of at most 200 and no stop, each of the importance
+    named for its field, and one requirement of low importance in words alone."""
+    price = Field("item", "total", "money", "the price", lambda t: t["price"])
+    stops = Field("journey", "stops", "integer", "the stops", lambda t: t["stops"])
+    schema = Schema([price, stops], journeys=1, values={("stops", 0): {0, 1}})
+    tests = {
+        "total": PredicateText(level="item", journey=None, field="total", op="<=", values=["200"], reading="at most 200"),
+        "stops": PredicateText(level="journey", journey=None, field="stops", op="==", values=["0"], reading="nonstop"),
+    }  # fmt: skip
+    soft = [
+        SoftText(text=field, importance=importance[field], predicate=tests[field])
+        for field in importance
+    ]
+    soft.append(SoftText(text="a friendly crew", importance="low", predicate=None))
+    wishes = read(Translation(hard=[], soft=soft, order=[], does_not_matter=[]), schema, ())
+    return marks(row, wishes.soft, lambda p: lambda t: p.holds(p.field.get(t)))
+
+
+def test_a_row_missing_only_a_requirement_of_low_importance_breaks_nothing_and_says_so_apart():
+    assert marked(DEAR_WITH_A_STOP, stops="low") == f"breaks: nothing | {LOW_MARKS_LABEL}nonstop"
+
+
+@pytest.mark.parametrize("importance", ["high", "normal"])
+def test_a_row_missing_a_low_requirement_and_another_shows_each_in_its_part(importance):
+    # the variants are named in either part where only some of them miss a requirement
+    assert marked(DEAR_WITH_A_STOP, total=importance, stops="low") == (
+        f"breaks: at most 200 (FLEX only) | {LOW_MARKS_LABEL}nonstop"
     )
-    assert marks(clean, wishes.soft_predicates(), passes) == "breaks: nothing"
+    assert marked(DEAR_WITH_A_STOP, total="low", stops=importance) == (
+        f"breaks: nonstop | {LOW_MARKS_LABEL}at most 200 (FLEX only)"
+    )
+
+
+def test_two_low_requirements_missed_stand_in_the_second_part_together():
+    assert marked(DEAR_WITH_A_STOP, total="low", stops="low") == (
+        f"breaks: nothing | {LOW_MARKS_LABEL}at most 200 (FLEX only); nonstop"
+    )
+
+
+def test_a_row_missing_no_low_requirement_has_no_second_part():
+    assert marked(CHEAP_AND_NONSTOP, total="low", stops="low") == "breaks: nothing"
+    assert marked(DEAR_WITH_A_STOP, stops="high") == "breaks: nonstop"
 
 
 def test_each_fare_of_a_row_is_read_for_every_liking_broken_by_it_by_the_test_of_the_marks():
@@ -186,7 +236,7 @@ def test_a_soft_requirement_read_in_no_words_is_named_by_its_expression():
         return lambda t: predicate.holds(predicate.field.get(t))
 
     row = Row("a", {"BASIC": {"stops": 1}})
-    assert marks(row, [predicate], passes) == "breaks: every journey stops == 0"
+    assert marks(row, wishes.soft, passes) == "breaks: every journey stops == 0"
     assert predicate.words() == "stops (every journey stops == 0)"
 
 
@@ -200,7 +250,7 @@ def test_what_a_choice_gives_up_is_cut_at_a_word_and_the_cut_marked_without_its_
     assert gives_up("  it lands late. ") == "it lands late."
 
 
-# The sentence telling the ranking how its lines are listed
+# The values telling the ranking how its lines are listed: the sentences are the prompt files'
 
 
 def keys(*written: tuple[str, str]):
@@ -217,24 +267,29 @@ def keys(*written: tuple[str, str]):
     return read(Translation(hard=[], soft=[], order=order, does_not_matter=[]), schema, ()).keys
 
 
-def test_with_no_key_the_lines_are_said_to_be_listed_by_day():
-    assert listing([]) == "The lines are listed by day."
+def test_with_no_key_the_lines_are_listed_by_day_and_no_order_of_the_parties_is_told():
+    assert listing([]) == {"listed_by": "day", "own_order": "", "compared": ""}
 
 
-def test_with_one_key_the_lines_are_said_to_be_in_the_parties_order_with_nothing_to_compare():
-    assert listing(keys(("total", "lower"))) == (
-        "The lines are in the parties' own order, as stated above: "
-        "by total, lower first (in bands of 2 percent), "
-        "then by price against convenience. You need not compare the lines' total. "
-        "Change the order only for what the wishes ask beyond it."
-    )
+def test_with_one_key_the_parties_order_is_told_with_its_band_and_the_field_compared_by_it():
+    assert listing(keys(("total", "lower"))) == {
+        "listed_by": "",
+        "own_order": "by total, lower first (in bands of 2 percent)",
+        "compared": "total",
+    }
 
 
-def test_with_two_keys_the_sentence_names_both_in_their_order():
-    assert listing(keys(("departure_time", "lower"), ("stops", "lower"))) == (
-        "The lines are in the parties' own order, as stated above: "
-        "by departure_time, lower first (in bands of 15 minutes), "
-        "then by stops, lower first, then by price against convenience. "
-        "You need not compare the lines' departure_time or stops. "
-        "Change the order only for what the wishes ask beyond it."
-    )
+def test_with_two_keys_both_are_told_in_their_order():
+    assert listing(keys(("departure_time", "lower"), ("stops", "lower"))) == {
+        "listed_by": "",
+        "own_order": (
+            "by departure_time, lower first (in bands of 15 minutes), then by stops, lower first"
+        ),
+        "compared": "departure_time or stops",
+    }
+
+
+def test_a_field_of_two_keys_is_named_once_among_the_fields_compared():
+    twice = listing(keys(("stops", "lower"), ("total", "lower"), ("stops", "higher")))
+
+    assert twice["compared"] == "stops or total"

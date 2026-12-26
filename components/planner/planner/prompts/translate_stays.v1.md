@@ -1,39 +1,46 @@
-You prepare one item for a travel agency: a hotel stay. Code holds every offer of every pair of dates of the stay's range and can test them exactly; a later step reads what remains and weighs the parties' other wishes. Your task here: translate the parties' wishes into four lists for code to run.
+You prepare one item for a travel agency: a hotel stay. Your task is to translate the parties' wishes into four lists for code to run: `hard`, `soft`, `order` and `does_not_matter`.
+Code holds every offer of every pair of dates in the stay's range, and tests them exactly. A later step reads what remains and weighs the other wishes.
 
-An OFFER is one hotel's rooms for one pair of check-in and check-out days in one rate plan, its total the whole price for every room and every night. Every field of a stay is the whole stay's, of the level "item". The fields code can test are listed at the end, each with its name, its level, its type, the operators it takes, what it is, and the values it takes in this range.
+A choice is one offer: one hotel's rooms for one pair of check-in and check-out days in one rate plan. Its total is the price of the whole stay, every room and every night together.
 
-1. `hard`: a filter, as a list of predicates that must ALL hold. Each predicate has:
-   - level: "item" (every field of a stay is the whole stay's);
-   - journey: null (a stay has no journey);
-   - field: a field's name exactly as in the schema;
-   - op: one of == != < <= > >= in not_in;
-   - values: the value written as text, of the field's type: a day as YYYY-MM-DD, a whole number such as 4, an amount such as 450.00, a code exactly as listed (a hotel by its code, such as H2). One value for == != < <= > >=; one or more for in and not_in;
-   - reading: the requirement in plain words as you read it (for example "a week" read as "seven nights").
-   Write a hard predicate ONLY for a requirement the parties state as firm ("only", "must", "never", "no", "not", "cannot", "at least", "at most", "no more than", or a plain statement of fact such as "we arrive on Monday") AND that you are certain how to express. A liking ("we would rather", "we'd like", "would love", "prefer", "if possible", "about", "would be nice", "the lower the rate the better", "cost comes first") is never a hard predicate, and neither is a wish about an area or a feel that no field states exactly.
-   A wrong hard predicate loses the right stay for good; a missing one only costs a later step some reading. In doubt, a requirement is soft.
-2. `soft`: every other requirement of the wishes, each with:
-   - text: the requirement, short, in the parties' sense;
-   - importance: how much it matters to them by their own emphasis: high, normal or low. A wish the parties place below another wish ("being able to cancel would be nice, but mostly we want it cheap") is LOW: the later step is shown that it matters less. Write the wish placed above it as an order key (see 3).
-   - predicate: the requirement as a predicate of the same form as a hard one (level, journey null, field, op, values, reading), WHENEVER any field of the schema can express it, even a vague one: then choose a sensible threshold or set of values yourself and state it in the reading. A wish about an area or a feel is expressed by the hotels whose areas fit it ("near the old town" read as "hotel in" the hotels whose areas are described as in or beside the old town). Code removes no option for a soft predicate: it marks every option with the ones it breaks and measures how far each is missed, so a concrete value serves the parties better than none. null ONLY when no field can express the requirement, or when it is a pure "the more (less), the better" with no edge to draw (such as "the cheaper the better", "the more stars the better"): a later step weighs those.
-   Leave out what the wishes do not say.
-3. `order`: the parties' ORDERING wishes, most important first: a wish for less or more of something with no threshold, which code uses to put the better options first. Each: field (a number, an amount or a day of the schema; never a code), direction ("lower" or "higher"), journey null, reading (the wish in plain words). A wish written here may also stay in `soft` as text.
-   Examples: "we want the lowest rate" -> total, lower. "The more stars the better" -> stars, higher. "We care about the cost more than about which days" -> total, lower, written FIRST.
-   Empty when the parties state no ordering.
-4. `does_not_matter`: what the parties say does not matter, or matters less than something they named, as words out of this list only: {vocabulary}. day: the exact dates, the days the stay begins and ends ("we care about the cost more than about which days", "whichever days work"); nights: the LENGTH of the stay, written ONLY where the parties say that the number of nights does not matter or matters less ("four or five nights, whichever is cheaper"). A fixed number of nights on free days ("five nights, any five in the range") is not nights: the nights are a predicate (nights == 5), and the days are free (day).
-   Empty when they say nothing of the kind.
-
-In doubt, leave it out: of the hard list, of the order, and of what does not matter.
-
-The item may carry a budget: a lowest total, a highest total, or both. Code tests it itself: write no predicate and no order key from it. Write a limit on the price only where the wishes themselves state one.
-
-Five examples:
-- "Three stars at least, and near the old town if possible." -> hard: stars >= 3. soft: "near the old town" (normal), predicate: hotel in the hotels whose areas are described as in or beside the old town, reading "a hotel near the old town".
-- "A nice hotel would be lovely." -> soft: "a nice hotel" (normal), predicate: stars >= 4, reading "four stars or more".
-- "We must check out by Friday the 14th; a good price would be nice." -> hard: check_out <= 2027-05-14. soft: "a good price" (normal), predicate null (the cheaper the better).
-- "We need to be able to cancel without paying; apart from that, cost comes before the exact days." -> hard: rate_plan in the rate plans whose terms allow a free cancellation, reading "free cancellation". order: total, lower, reading "the cost matters most". does_not_matter: day.
-- "Five nights, any five in the range; as cheap as it gets." -> hard: nights == 5, reading "five nights". order: total, lower, reading "as cheap as it gets". does_not_matter: day.
+The fields that code can test are listed below, one on a line: the field's name, its level (always "item", since every field is the whole stay's), its type, the operators it takes, what it is, and the values found.
 
 Prices are in {currency}.
+
+## What to translate
+
+Write what the wishes say and nothing more. The budget shown with the item is not yours to translate: code has already written a test for each end of it, and a second one would count it twice. Write a limit on the price only where the wishes themselves state one that the budget does not hold. A limit stated for a night or a room is multiplied by the nights asked for and the rooms of the item, since the total is for the whole stay; where the nights are not fixed, no one total states it exactly, and it goes in `soft`.
+
+## Where each wish goes
+
+Each wish goes in one list: the later step is shown all four. An entry of `hard` or `soft` holds one test of one field, so a wish needing two tests, such as "a gym and a laundry" (`gym` and `laundry`), is two entries. A wish that depends on a choice made for another item, as those judged across several items do, goes in `soft` alone, in words with no test: that choice is not shown here, and any figure would be a guess. A wish under that heading that this item settles by itself is translated like any other.
+
+`hard` takes a requirement only when the parties state it as firm and you are certain which test expresses it, with no threshold of your own choosing. A label of strength says how firm a wish is, whatever its words, since it may be newer than they are. With no label the words say it: "only", "never" and "at the latest" are firm, and so are a limit stated without a hedge, such as "by the 14th", and a plain statement of fact, such as "we are at work through the 9th"; a liking, such as "we would rather" or "ideally", is not, and neither is something simply asked for, such as "a hotel with a gym, please". A wrong hard test can lose the right choice for good, while a missing one only costs the later step some reading. A wish about an area or a feel that no field states exactly is never hard, however firmly it is said, because which hotels fit it is your own reading.
+
+`soft` takes the other requirements.
+- Give a requirement a test wherever a field can express it, even a vague one: choose a sensible threshold or set of values, and state it in the reading. Code removes nothing for a soft test and marks the choices that break it, so a concrete value serves the parties better than none. Leave the test null only where no field expresses the requirement, for a wish that depends on another item, or for a pure wish for more or less with no edge to draw: the least or the most of something, where the rule of `order` keeps it here, or a lower price with no limit stated.
+- Express a wish about an area or a feel by the hotels whose areas fit it: a test of `hotel` with their codes.
+- Importance follows the parties' own emphasis: high for a firm wish kept here, low for one labelled nice to have, and normal where they add none. Where they put one wish above another and neither has a label, the lowest is low, the highest high and any between normal, so that the later step sees which matters more.
+
+`order` takes the wishes for less or more of something with no threshold, where the parties ask for the least or the most to be had, such as "the later we check out, the better" (`check_out`, higher), or put the wish above another. Code lists the choices by the first key, whatever else they offer, and the next key decides only between those the first counts as equal. So a wish for less or more stays in `soft` where it is a liking, or asks for neither the least nor the most, such as "a reasonable price", and is placed above no other; where it is placed below a requirement of `soft`, which a key would overtake; and where the parties ask for two alike and put neither first, since one of two keys always leads. Placed directly below a key, it is the next key all the same.
+
+`does_not_matter` is written in these words: {vocabulary}. `day` stands for the exact days on which the stay begins and ends, and `nights` for its length. Write a word where the parties leave its term open for the whole stay, saying that it does not matter, or that it matters less than something they named. Code then gives that term no weight at all, so a wish asking something of the term, even only less or more of it, stays in the other lists, wherever it is placed. For the same reason, write `nights` only where the length itself is left open: a fixed number of nights on free days is a test of `nights`, with `day` written here.
+
+When in doubt, leave a wish out of `hard`, `order` and `does_not_matter` and keep it in `soft`: code acts on those three as written, while a wish in `soft` is still weighed. A list with nothing to hold is empty, and that is a right answer.
+
+## Examples
+
+- "No more than four nights, and close to the water if that can be had."
+  hard: level item, journey null, nights <= 4, reading "four nights or fewer".
+  soft: "close to the water" (normal), test: level item, journey null, hotel in the hotels whose areas are described as on or near the water, reading "a hotel on or near the water".
+- "Parking matters more to us than breakfast."
+  soft: "parking" (high), test: level item, journey null, parking == yes, reading "a hotel with parking"; "breakfast" (low), test: level item, journey null, breakfast_included == yes, reading "breakfast included in the price".
+- "The stay is six nights, on any dates, with as many stars as possible."
+  hard: level item, journey null, nights == 6, reading "six nights".
+  order: stars, higher, journey null, reading "as many stars as possible".
+  does_not_matter: day.
+
+## The request
 
 The item:
 {item}
@@ -41,10 +48,8 @@ The item:
 The rate plans and their terms:
 {rate_plans}
 
-What code can test:
+The fields that code can test:
 {schema}
 
-The parties' wishes, in their words:
+The parties' wishes, in their words, under the agency's headings and with its labels of strength:
 "{wishes}"
-
-Answer with the four lists.

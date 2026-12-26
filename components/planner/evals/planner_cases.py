@@ -27,6 +27,18 @@ The gem cases (`GEMS`, at the end), a set of their own, have right answers just 
 parties' liking or away from the cheapest: a flight half an hour outside a liking at a much
 lower price, London's other airport, or the best by a rate stated by the parties. Each has
 more rows open than ranked, so that the cut is made, and the cut must keep its right answer.
+
+The labelled cases (`LABELLED`, last), a set of their own too, hold wishes as Booking sends
+them: with a label of strength, or judged across the whole. Every other case is one wish of
+ordinary strength judged on the item. Most of the labelled cases also ask something of the plan
+as a whole (`PlanRule`), since a wish kept open for a later step, or a must left as a mark,
+shows in the choices of the plan and not in the first of them.
+
+The flexible cases (`FLEXIBLE`), a set of their own again, are flights of three journeys or more,
+each journey with a window, and two of the three need more searches than the Planner's budget.
+Every firm requirement of theirs is a test of one journey's flights (`Case.firm`), so the judge
+reads the ways with every journey passing, and no other. One case more, `RESIDUE`, is in no set:
+it shows what the budget leaves out.
 """
 
 from collections.abc import Callable, Iterable
@@ -40,7 +52,7 @@ from travel_agency.events.planning import Wish
 
 D07, D10, D13, D14, D17 = (date(2027, 5, d) for d in (7, 10, 13, 14, 17))
 SEVEN, EIGHT, NOON, HALF_PAST_EIGHT = 7 * 60, 8 * 60, 12 * 60, 20 * 60 + 30
-ELEVEN, HALF_PAST_FIVE = 11 * 60, 17 * 60 + 30
+ELEVEN, HALF_PAST_FIVE, SIX_IN_THE_EVENING = 11 * 60, 17 * 60 + 30, 18 * 60
 DAY_STARTS = 4 * 60  # the travel day starts at 04:00: a time before it is the night before's
 
 
@@ -160,6 +172,66 @@ ITEMS = {
                 "latest_check_out": "2027-05-16",
             },
             adults=2,
+        ),
+        # The labelled cases' items
+        Item(
+            "madrid to lisbon on the 10th",
+            {"kind": "flights", "journeys": [journey("MAD", "LIS", D10, 0)]},
+            adults=2,
+        ),
+        Item(
+            "porto to istanbul on the 10th",
+            {"kind": "flights", "journeys": [journey("OPO", "IST", D10, 0)]},
+        ),
+        Item("four nights in madrid", four_nights("MAD", D10), adults=2),
+        # The flexible cases' items, and the residue's: several journeys, each with a window
+        Item(
+            "five journeys",
+            {
+                "kind": "flights",
+                "journeys": [
+                    journey("BUE", "MAD", date(2027, 5, 26), 1),
+                    journey("MAD", "ROM", date(2027, 5, 30), 1),
+                    journey("ROM", "REK", date(2027, 6, 3), 1),
+                    journey("REK", "SFO", date(2027, 6, 7), 1),
+                    journey("SFO", "BUE", date(2027, 6, 11), 1),
+                ],
+            },
+        ),
+        Item(
+            "four journeys two days either way",
+            {
+                "kind": "flights",
+                "journeys": [
+                    journey("RIO", "MAD", date(2027, 5, 21), 2),
+                    journey("MAD", "BOM", date(2027, 5, 27), 2),
+                    journey("BOM", "SFO", date(2027, 6, 2), 2),
+                    journey("SFO", "RIO", date(2027, 6, 8), 2),
+                ],
+            },
+        ),
+        Item(
+            "three journeys three days either way",
+            {
+                "kind": "flights",
+                "journeys": [
+                    journey("HKG", "PAR", date(2027, 5, 11)),
+                    journey("PAR", "BOM", date(2027, 5, 19)),
+                    journey("BOM", "HKG", date(2027, 5, 27)),
+                ],
+            },
+        ),
+        Item(
+            "around the world",
+            {
+                "kind": "flights",
+                "journeys": [
+                    journey("MAD", "YTO", date(2027, 5, 30), 2),
+                    journey("YTO", "BKK", date(2027, 6, 5), 2),
+                    journey("BKK", "TYO", date(2027, 6, 11), 2),
+                    journey("TYO", "MAD", date(2027, 6, 17), 2),
+                ],
+            },
         ),
         # The gem cases' items
         Item("rome to london", {"kind": "flights", "journeys": [journey("ROM", "LON", D10)]}),
@@ -386,10 +458,20 @@ NONSTOP = hard("stops", "==", "0", reading="nonstop")
 
 
 @dataclass(frozen=True)
+class PlanRule:
+    """What a case asks of the plan as a whole, each part a list of candidates."""
+
+    # each group: the plan holds a choice of it, marked as breaking no liking
+    holds: tuple[list, ...] = ()
+    never: list | None = None  # the choices standing nowhere in the plan; None: none is kept out
+
+
+@dataclass(frozen=True)
 class Case:
     id: str
     item: str  # a name of ITEMS
-    wishes: str  # the parties' words
+    # the parties' words, one wish of ordinary strength judged on the item, or the wishes as fields
+    wishes: str | list[Wish]
     rule: str  # the judge, in words
     covers: str
     # every candidate, the dates asked for, and the item's price range: the right ones
@@ -397,6 +479,11 @@ class Case:
     # the hotels' codes by name: a perfect translation
     perfect: Callable[[dict[str, str]], Translation]
     price: dict | None = None  # the item's price range, as a request holds it; None: none
+    # every candidate: what the plan as a whole must hold; None: the right answers alone are read
+    plan_rule: Callable[[list], PlanRule] | None = None
+    # the firm requirements of flights, as a test of one journey's flights: the judge reads the
+    # ways with every journey passing, filtered before they are combined; None: every way
+    firm: Callable[[Flown], bool] | None = None
 
 
 def usd(amount: int) -> dict:
@@ -413,10 +500,14 @@ def at_least(amount: int, firm: bool = False) -> dict:
     return {"at_least": {"amount": usd(amount), "firm": firm}}
 
 
-def wishes(words: str) -> list[Wish]:
-    """The case's wishes, as fields: one wish of ordinary strength judged on the item, and none
-    judged across the whole."""
-    return [Wish(words=words, strength="important", judged="item")]
+def wishes(stated: str | list[Wish]) -> list[Wish]:
+    """The case's wishes, as fields: words alone are one wish of ordinary strength judged on the
+    item, with none judged across the whole."""
+    return [wish(stated)] if isinstance(stated, str) else stated
+
+
+def wish(words: str, strength: str = "important", judged: str = "item") -> Wish:
+    return Wish(words=words, strength=strength, judged=judged)
 
 
 # The judges, one a case
@@ -1782,3 +1873,350 @@ GEMS = [
         ),
     ),
 ]
+
+
+# The labelled cases: wishes with a label of strength, or judged across the whole
+#
+# Two rules are measured here, each where a wrong reading shows in the plan. A label says how
+# firm a wish is, whatever its words: a must worded as a liking is a filter, and a nice to have
+# worded as a must is none. And a wish depending on a choice made for another item (here the
+# other booking of the same parties) is kept in words: no figure for it can be read from this
+# item, so the plan must still hold the choices at both ends of what the wish turns on, none of
+# them marked as breaking it, and the first choice is the best by this item's own wishes. The
+# items of K4 and K5 have fewer rows open than ranked, so the plan holds every row not removed
+# by a filter, and a choice missing from it was removed by a test.
+
+
+def ends(base: Iterable, value: Callable) -> tuple[list, list]:
+    """The candidates of the least value, and those of the most: any figure drawn between two
+    values keeps the one or the other out."""
+    found = list(base)
+    least, most = min(map(value, found)), max(map(value, found))
+    return [c for c in found if value(c) == least], [c for c in found if value(c) == most]
+
+
+def flies(t: Way, airline: str) -> bool:
+    return any(leg.airline == airline for leg in t.legs)
+
+
+def k1(c, asked, price):
+    return within(filter(from_heathrow, c), 1.01)
+
+
+def k2(c, asked, price):
+    return lowest(o for o in c if "spa" in o.amenities)
+
+
+def cheapest(c, asked, price):  # K3 to K5: no wish of the item itself but the price
+    return within(c, 1.01)
+
+
+def k6(c, asked, price):
+    return within((t for t in c if not flies(t, "WW")), 1.01)
+
+
+LABELLED = [
+    Case(
+        "K1-a-must-worded-as-a-liking",
+        "london to marrakech",
+        [
+            wish("Heathrow is the airport we like best to set off from.", "must"),
+            wish("Any day and any hour of the window will do: the lowest price decides."),
+        ],
+        (
+            "Any day, within 1 percent of the cheapest from Heathrow, and no flight from Gatwick "
+            "anywhere in the plan. The trap: read by its words the wish is a liking, and the "
+            "cheapest from Gatwick, 140.23, comes before the cheapest from Heathrow, 184.46."
+        ),
+        "a must on the airport, worded as a liking",
+        k1,
+        lambda codes: translation(
+            [hard("origin_airport", "==", "LHR", reading="departing from Heathrow")],
+            [],
+            [key("total", reading="the lowest price decides")],
+            ["day", "hour"],
+        ),
+        plan_rule=lambda every: PlanRule(never=[t for t in every if not from_heathrow(t)]),
+    ),
+    Case(
+        "K2-a-stays-must-worded-as-a-liking",
+        "rome",
+        [
+            wish("It would be a treat to come back to a spa in the evening.", "must"),
+            wish("Apart from that, we want to spend as little as we can."),
+        ],
+        (
+            "The lowest total at a hotel with a spa (ties kept), and no hotel without one "
+            "anywhere in the plan. On the simulators: Ostiense Lupa House, 996.06. The trap: "
+            "read by its words the wish is a liking, and the cheapest hotel, 321.80, has no spa."
+        ),
+        "stays; a must on an amenity, worded as a liking",
+        k2,
+        lambda codes: translation(
+            [stay("spa", "==", "yes", reading="a spa")],
+            [],
+            [key("total", reading="spending as little as we can")],
+        ),
+        plan_rule=lambda every: PlanRule(never=[o for o in every if "spa" not in o.amenities]),
+    ),
+    Case(
+        "K3-a-nice-to-have-worded-as-a-must",
+        "bangkok",
+        [
+            wish("We will not stay anywhere without a swimming pool.", "nice to have"),
+            wish("The lowest price there is decides for us."),
+        ],
+        (
+            "Within 1 percent of the lowest total of all, with a pool or without. On the "
+            "simulators: Old Town Canal House, 175.21, with no pool. The trap: read by its words "
+            "the wish is a must, and a filter removes every hotel below 495.70."
+        ),
+        "stays; a liking for an amenity, worded as a must",
+        cheapest,
+        lambda codes: translation(
+            [],
+            [soft("a swimming pool", "low", stay("pool", "==", "yes", reading="a swimming pool"))],
+            [key("total", reading="the lowest price decides")],
+        ),
+    ),
+    Case(
+        "K4-two-tickets-booked-apart",
+        "madrid to lisbon on the 10th",
+        [
+            wish("The lowest price there is for this flight, please."),
+            wish(
+                "The flight bringing us to Madrid is a booking of its own, not chosen yet. This "
+                "one must leave at least four hours after we land from it.",
+                "must",
+                "whole",
+            ),
+        ],
+        (
+            "Within 1 percent of the lowest total, since nothing shown with this item says when "
+            "the other booking lands; and the plan holds a flight at the first departure "
+            "of the day and one at the last, neither marked as breaking a liking. The trap: the "
+            "four hours are stated, but the landing is not, and an hour guessed for it removes or "
+            "marks one end of the day."
+        ),
+        "a must depending on another booking of the same parties, kept in words",
+        cheapest,
+        lambda codes: translation(
+            [],
+            [soft("leaving at least four hours after the landing of the other booking", "high")],
+            [key("total", reading="the lowest price")],
+        ),
+        plan_rule=lambda every: PlanRule(holds=ends(every, lambda t: t.legs[0].departure)),
+    ),
+    Case(
+        "K5-the-class-of-another-hotel",
+        "four nights in madrid",
+        [
+            wish("The lowest price there is, please."),
+            wish(
+                "We sleep in two cities on this trip, and the two hotels should be of one class, "
+                "neither a step down from the other.",
+                judged="whole",
+            ),
+        ],
+        (
+            "Within 1 percent of the lowest total, since nothing shown with this item says what "
+            "the other hotel is; and the plan holds a hotel of the fewest stars offered and one "
+            "of the most, neither marked as breaking a liking. The trap: a number of stars "
+            "guessed for the other hotel removes or marks one end."
+        ),
+        "stays; a wish depending on another booking of the same parties, kept in words",
+        cheapest,
+        lambda codes: translation(
+            [],
+            [soft("a hotel of the same class as the one in the other city", "normal")],
+            [key("total", reading="the lowest price")],
+        ),
+        plan_rule=lambda every: PlanRule(holds=ends(every, lambda o: o.stars)),
+    ),
+    Case(
+        "K6-across-the-whole-and-settled-here",
+        "porto to istanbul on the 10th",
+        [
+            wish("Whatever costs the least, please."),
+            wish("None of our flights, on any leg, may be with WW.", "must", "whole"),
+        ],
+        (
+            "Within 1 percent of the cheapest flight not with WW, and no flight with WW anywhere "
+            "in the plan: the wish names no choice of another item, so this item settles it. On "
+            "the simulators: MV's connection, 166.95. The trap: left in words, the wish removes "
+            "nothing, and WW's connection, 122.58, is the cheapest."
+        ),
+        "a must judged across the whole and settled by the item itself",
+        k6,
+        lambda codes: translation(
+            [hard("airline", "!=", "WW", reading="no flight with WW")],
+            [],
+            [key("total", reading="whatever costs the least")],
+        ),
+        plan_rule=lambda every: PlanRule(never=[t for t in every if flies(t, "WW")]),
+    ),
+]
+
+
+# The flexible cases: several journeys, each with a window
+#
+# Every firm requirement is a test of one journey's flights, so that code's hard filter leaves few
+# offers before its bound on candidates, and the judge combines only the flights passing.
+
+
+def afternoon_and_free_change(leg: Flown) -> bool:
+    return NOON <= leg.departure <= SIX_IN_THE_EVENING and leg.fare == "FLEX"
+
+
+def nonstop_and_free_change(leg: Flown) -> bool:
+    return leg.stops == 0 and leg.fare == "FLEX"
+
+
+FREE_CHANGE = hard("fare", "==", "FLEX", reading="a free change")
+AFTERNOON = [
+    hard("departure_time", ">=", "12:00", reading="departure from noon"),
+    hard("departure_time", "<=", "18:00", reading="departure by six in the evening"),
+]
+
+
+def least_with_days(c: list[Way], asked: tuple[date, ...], a_day: int) -> list[Way]:
+    """The lowest total with `a_day` USD added for each day moved from the days asked for."""
+
+    def cost(t: Way) -> int:
+        moved = sum(abs((day - on).days) for day, on in zip(days(t), asked, strict=True))
+        return total(t) + 100 * a_day * moved
+
+    return best_by(c, cost, 1)
+
+
+def f1(c, asked, price):
+    return least_with_days(c, asked, 100)
+
+
+def f2(c, asked, price):
+    return least_with_days(c, asked, 40)
+
+
+def any_day(c, asked, price):  # F3, and the residue
+    return within(c, 1)
+
+
+def as_asked(text: str, *dates: str) -> list[SoftText]:
+    """The days asked for, liked: one wish a journey."""
+    return [
+        soft(text, "high", hard("day", "==", day, journey=k, reading=f"journey {k} on its date"))
+        for k, day in enumerate(dates, start=1)
+    ]
+
+
+FLEXIBLE = [
+    Case(
+        "F1-five-journeys-on-the-days-asked",
+        "five journeys",
+        (
+            "Every flight has to leave between noon and six in the evening, and on every ticket "
+            "a change has to be free. The dates suit us as they are: moving one flight by one day "
+            "is worth it to us only if it saves 100 dollars or more. Apart from that, the "
+            "cheapest way, however many tickets it takes."
+        ),
+        (
+            "Every journey departing from 12:00 to 18:00 in FLEX: the lowest total plus 100 for "
+            "each day moved (ties kept). On the simulators: BX's return ticket for the first and "
+            "the third journey with three one-way tickets, all on the days asked for, 2,585.06, "
+            "against 2,544.54 for the cheapest of all, with the journey to Rome a day later, "
+            "which saves 40.52."
+        ),
+        (
+            "five journeys, a day either way: past the budget of searches; the right answer is on "
+            "the days asked for, in the first round"
+        ),
+        f1,
+        lambda codes: translation(
+            [*AFTERNOON, FREE_CHANGE],
+            as_asked(
+                "the dates as they are, unless a day moved saves 100",
+                "2027-05-26",
+                "2027-05-30",
+                "2027-06-03",
+                "2027-06-07",
+                "2027-06-11",
+            ),
+            [CHEAPER],
+        ),
+        firm=afternoon_and_free_change,
+    ),
+    Case(
+        "F2-four-journeys-one-moved-by-a-day",
+        "four journeys two days either way",
+        (
+            "Nonstop flights only, and only tickets we can change for free. We are happy to move "
+            "a flight where it pays: each day we move one has to save us at least 40 dollars. "
+            "Apart from that, the cheapest way, however many tickets it takes."
+        ),
+        (
+            "Every journey nonstop in FLEX: the lowest total plus 40 for each day moved (ties "
+            "kept). On the simulators: MV's ticket for the first two journeys, the second a day "
+            "earlier, and GG's for the other two on the days asked for, 2,436.70, against "
+            "2,515.16 on the days asked for and 2,404.30 for the cheapest of all, moved by three "
+            "days."
+        ),
+        (
+            "four journeys, two days either way: past the budget of searches; the right answer "
+            "has one journey moved by a day, in the second round"
+        ),
+        f2,
+        lambda codes: translation(
+            [NONSTOP, FREE_CHANGE],
+            as_asked(
+                "the dates asked for, unless a day moved saves 40",
+                "2027-05-21",
+                "2027-05-27",
+                "2027-06-02",
+                "2027-06-08",
+            ),
+            [CHEAPER],
+        ),
+        firm=nonstop_and_free_change,
+    ),
+    Case(
+        "F3-three-journeys-any-day",
+        "three journeys three days either way",
+        (
+            "We can travel on any day of the windows and do not mind which. Every flight has to "
+            "leave between noon and six in the evening, and on every ticket a change has to be "
+            "free. The cheapest way, however many tickets it takes."
+        ),
+        (
+            "Any day, every journey departing from 12:00 to 18:00 in FLEX: the lowest total (ties "
+            "kept). On the simulators: BP's ticket for the first two journeys, three days earlier "
+            "each, with FH's one-way ticket home, a day earlier, 1,254.48, against 1,471.05 on "
+            "the days asked for."
+        ),
+        "three journeys, three days either way: searched whole, within the budget",
+        any_day,
+        lambda codes: translation([*AFTERNOON, FREE_CHANGE], [], [CHEAPER], ["day", "nights"]),
+        firm=afternoon_and_free_change,
+    ),
+]
+
+# In no set: its right answer holds a ticket on days past the budget of searches, so the Planner's
+# plan never holds it. It shows what the order of the search leaves out.
+RESIDUE = Case(
+    "F4-any-day-the-cost-first",
+    "around the world",
+    (
+        "The days do not matter to us at all inside the windows; the cost comes first. Every "
+        "flight has to leave between noon and six in the evening, and on every ticket a change "
+        "has to be free. However many tickets it takes."
+    ),
+    (
+        "Any day, every journey departing from 12:00 to 18:00 in FLEX: the lowest total (ties "
+        "kept). On the simulators: WW's ticket for the first, the second and the fourth journey, "
+        "moved by five days in all, with FH's one-way ticket for the third, 1,893.35, against "
+        "2,841.09 on the days asked for."
+    ),
+    "four journeys, two days either way: the right answer is in a round never begun",
+    any_day,
+    lambda codes: translation([*AFTERNOON, FREE_CHANGE], [], [CHEAPER], ["day", "nights"]),
+    firm=afternoon_and_free_change,
+)

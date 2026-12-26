@@ -350,3 +350,17 @@ def test_the_demos_are_a_project_of_their_own_and_publish_no_host_port():
     for channel in ("chat-channel", "sms-channel"):
         assert DEMOS["services"][channel]["ports"] == [], channel  # emptied with `!reset`
     assert not any(service.get("ports") for service in DEMOS["services"].values())
+
+
+# --- compose.real.yaml: added to compose.yaml by `demos.sh --real`
+
+
+def test_the_demos_on_the_readers_model_publish_no_host_port_either():
+    """The reader's stack may hold those ports while the script runs. The file takes the ports away
+    from every service publishing one, and changes nothing else."""
+    real = yaml.load((CHAPTER / "compose.real.yaml").read_text(), Loader=DemosLoader)
+    chapter = services_of(CHAPTER / "compose.yaml")
+    publishing = {name for name, service in chapter.items() if service.get("ports")}
+    assert real == {"services": {name: {"ports": []} for name in publishing}}
+    script = (CHAPTER / "demos.sh").read_text()
+    assert "--real) files=(-f compose.yaml -f compose.real.yaml)" in script

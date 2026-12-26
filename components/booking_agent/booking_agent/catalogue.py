@@ -13,30 +13,33 @@ The cut. The catalogue holds at most `cap` alternatives over all items, whatever
 share, an item with fewer alternatives than its share passes the remainder on, and an item's
 list is cut from the end of the Planner's order. The alternatives of code's combinations (four,
 and on a reopened trip a fifth, the closest to the earlier choice), and on a reopened trip
-those of the earlier choice, are always kept with every fare on offer: they count within their
-item's share, and only where they alone pass it does the catalogue pass the cap. A fare is
+those of the earlier choice (where the fare of a pick is gone, the alternative still buying its
+flights or its hotel), are always kept with every fare on offer: they count within their item's
+share, and only where they alone pass it does the catalogue pass the cap. A fare is
 shown under the code of its place in the plan (`pricing.fare_code`), so a cut leaves gaps in
 the codes and changes none.
 """
 
 import logging
 from collections.abc import Collection, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field, replace
 from typing import Literal
 
 from travel_agency.events.booking import Pick, Suggestion, TripRequirements
-from travel_agency.events.planning import Alternative, Fare, StayFare
+from travel_agency.events.planning import Alternative, StayFare
 
 from .combinations import (
     Answers,
     Choice,
     Combination,
     Place,
+    Unit,
     same_offered,
     same_on_any_days,
-    same_terms,
+    units,
+    units_on_same_terms,
 )
-from .pricing import Priced, Rejected, fare_code, offer_ids, price
+from .pricing import Priced, Rejected, alternative_code, fare_code, offer_ids, price
 
 log = logging.getLogger(__name__)
 
@@ -75,23 +78,30 @@ class Listed:
 # What the closest combination keeps of an item's pick approved earlier: the pick itself; its
 # flights or its hotel, on other terms; its flights on other days, or its hotel on other dates or
 # with another number of rooms, on the terms approved or on others, where the dates or the rooms
-# asked for changed since the approval; neither; or the item had no pick.
+# asked for changed since the approval; neither; or the item had no pick. Of one journey it is the
+# same, said of the journey's flight: a flight kept on its terms is no pick approved, since the
+# pick is the whole ticket or tickets of the item.
 Keeps = Literal[
     "the pick approved",
+    "the same flight",
     "other terms",
     "other days or rooms",
     "other days or rooms, on other terms",
     "another pick",
+    "another flight",
     "no earlier pick",
+    "no earlier flight",
 ]
 
 
 @dataclass(frozen=True)
 class Kept:
-    """What the closest combination keeps of the option approved earlier, for one item."""
+    """What the closest combination keeps of the option approved earlier, for one item, or for one
+    journey of an item where its journeys do not all keep the same."""
 
     item: int
     keeps: Keeps
+    journey: int | None = None  # the number of that journey; None for the whole item
 
 
 @dataclass(frozen=True)
@@ -101,21 +111,34 @@ class Computed:
 
     names: tuple[str, ...]  # of CHEAPEST, ON_DATES_ASKED, FASTEST, BEST_VALUE and CLOSEST
     priced: Priced
-    kept: tuple[Kept, ...] = ()  # one per item, in their order, for the closest alone
+    # for the closest alone, in the order of the items: one per item, or one per journey of it
+    kept: tuple[Kept, ...] = ()
+    # for the closest alone: the items held to planning's marks, each with the ids of the wishes
+    # stated on it since the approval
+    held_to_marks: Mapping[int, Sequence[str]] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
 class EarlierPick:
-    """A pick of the customer's earlier choice, with the place of the fare on offer holding its
-    supplier offer ids, or None when it is no longer offered."""
+    """A pick of the customer's earlier choice, in one of three states: its fare is on offer; its
+    fare is gone, and an alternative on offer buys the same flights or hotel exactly; or no
+    alternative on offer does."""
 
     pick: Pick
-    place: Place | None
+    place: Place | None  # of the fare on offer holding its supplier offer ids; None when gone
+    alternative: int | None = None  # where that fare is gone, the place of that alternative
 
     @property
     def code(self) -> str | None:
         """The code of that fare, or None."""
         return None if self.place is None else fare_code(self.pick.item, *self.place)
+
+    @property
+    def alternative_code(self) -> str | None:
+        """Where that fare is gone, the code of the alternative buying the same, or None."""
+        if self.alternative is None:
+            return None
+        return alternative_code(self.pick.item, self.alternative)
 
 
 @dataclass(frozen=True)
@@ -137,16 +160,27 @@ def earlier_choice(
     plans: Mapping[int, Sequence[Alternative]],
     on_offer: Mapping[int, Collection[Place]],
 ) -> tuple[EarlierPick, ...]:
-    """Each pick of the earlier choice with the code of the first fare on offer, in the
-    Planner's order, holding its supplier offer ids, or with none."""
+    """Each pick of the earlier choice with the first fare on offer, in the Planner's order,
+    holding its supplier offer ids; or, with none, with the first alternative on offer buying the
+    same flights or hotel, every journey or the stay (`same_offered`); or with neither."""
     found = []
     for pick in picks:
         wanted = offer_ids(pick.fare)
         places = sorted(on_offer.get(pick.item, ()))
         alternatives = plans.get(pick.item, ())
         same = (p for p in places if offer_ids(alternatives[p[0]].fares[p[1]]) == wanted)
-        found.append(EarlierPick(pick=pick, place=next(same, None)))
+        place, buying = next(same, None), None
+        if place is None:
+            buying = next((a for a, _ in places if _buys_the_same(pick, alternatives[a])), None)
+        found.append(EarlierPick(pick=pick, place=place, alternative=buying))
     return tuple(found)
+
+
+def _buys_the_same(pick: Pick, alternative: Alternative) -> bool:
+    """Whether an alternative buys the flights of every journey of a pick and of no other, or its
+    stay, exactly as approved."""
+    before, now = pick.offered, alternative.offered
+    return units(before) == units(now) == same_offered(before, now)
 
 
 def computed(
@@ -158,13 +192,17 @@ def computed(
     rejected: Rejected,
     earlier: Sequence[Pick] = (),
     on_any_days: bool = False,
+    held_to_marks: Mapping[int, Sequence[str]] | None = None,
     measures: Sequence[str] = (CHEAPEST, ON_DATES_ASKED, FASTEST, BEST_VALUE, CLOSEST),
 ) -> tuple[Computed, ...]:
     """Code's combinations of the measures named, in their order, each priced: one entry for
     combinations coinciding, holding every name, and none for a rejected combination. `earlier`
-    holds the picks handed to the answers for the closest, which says for each item what it
-    keeps of them, and `on_any_days` is the one handed with them: where it is false, the same
-    flights or hotel on other days or with other rooms are another pick."""
+    holds the picks handed to the answers for the closest, which says what it keeps of them for
+    each item, or for each journey of an item where they differ. `on_any_days` is the one handed
+    with them: where it is false, the same flights or hotel on other days or with other rooms are
+    another pick. `held_to_marks` holds the items handed with them as held to planning's marks,
+    each with the ids of the wishes stated on it since the approval, and the closest holds it
+    too."""
     if answers is None:
         return ()
     by_measure = {
@@ -190,8 +228,11 @@ def computed(
             rejected=rejected,
         )
         if isinstance(priced, Priced):
-            kept = _kept(choices, earlier, plans, on_any_days) if CLOSEST in names else ()
-            found.append(Computed(names=tuple(names), priced=priced, kept=kept))
+            made = Computed(names=tuple(names), priced=priced)
+            if CLOSEST in names:
+                kept = _kept(choices, earlier, plans, on_any_days)
+                made = replace(made, kept=kept, held_to_marks=held_to_marks or {})
+            found.append(made)
     return tuple(found)
 
 
@@ -201,29 +242,59 @@ def _kept(
     plans: Mapping[int, Sequence[Alternative]],
     on_any_days: bool,
 ) -> tuple[Kept, ...]:
-    """For each item of a combination, what its choice keeps of the pick approved earlier."""
+    """What a combination keeps of the picks approved earlier, item by item."""
     picks = {pick.item: pick for pick in earlier}
-    found = []
+    found: list[Kept] = []
     for choice in choices:
         alternative = plans[choice.item][choice.alternative]
         pick = picks.get(choice.item)
-        keeps = _keeps(pick, alternative, alternative.fares[choice.fare], on_any_days)
-        found.append(Kept(choice.item, keeps))
+        found += _kept_of(choice.item, pick, alternative, choice.fare, on_any_days)
     return tuple(found)
 
 
-def _keeps(pick: Pick | None, alternative: Alternative, fare: Fare, on_any_days: bool) -> Keeps:
+def _kept_of(
+    item: int, pick: Pick | None, alternative: Alternative, fare_place: int, on_any_days: bool
+) -> list[Kept]:
+    """What one item keeps of its pick: said once where each of its journeys keeps the same and
+    the pick had those journeys, and by journey elsewhere."""
     if pick is None:
-        return "no earlier pick"
-    exactly = same_offered(pick.offered, alternative.offered)
-    if not exactly and not (on_any_days and same_on_any_days(pick.offered, alternative.offered)):
-        return "another pick"
+        return [Kept(item, "no earlier pick")]
+    offered, fare = alternative.offered, alternative.fares[fare_place]
+    if pick.offered.kind != offered.kind:
+        return [Kept(item, "another pick")]
+    exactly = same_offered(pick.offered, offered)
+    kept = exactly | same_on_any_days(pick.offered, offered) if on_any_days else exactly
+    on_terms = units_on_same_terms(pick.fare, fare)
     # A room of another type is no pick approved, though its rate plan is the same.
-    same_room = not isinstance(fare, StayFare) or fare.room == pick.fare.room
-    terms_kept = same_terms(pick.fare, fare) and same_room
-    if exactly:
-        return "the pick approved" if terms_kept else "other terms"
-    return "other days or rooms" if terms_kept else "other days or rooms, on other terms"
+    if isinstance(fare, StayFare) and fare.room != pick.fare.room:
+        on_terms = frozenset()
+
+    def keeps(unit: Unit) -> Keeps:
+        if unit not in kept:
+            return "another pick"
+        if unit in exactly:
+            return "the pick approved" if unit in on_terms else "other terms"
+        return "other days or rooms" if unit in on_terms else "other days or rooms, on other terms"
+
+    before, now = units(pick.offered), units(offered)
+    said = {unit: keeps(unit) for unit in now}
+    if before == now and len(set(said.values())) == 1:
+        return [Kept(item, next(iter(said.values())))]
+    return [
+        Kept(item, _of_a_flight(said[n]) if n in before else "no earlier flight", journey=n)
+        for n in sorted(now)
+    ]
+
+
+def _of_a_flight(keeps: Keeps) -> Keeps:
+    """What is kept of a pick, said of the flight of one journey."""
+    match keeps:
+        case "the pick approved":
+            return "the same flight"
+        case "another pick":
+            return "another flight"
+        case _:
+            return keeps
 
 
 def shares(counts: Mapping[int, int], cap: int) -> dict[int, int]:
@@ -271,12 +342,13 @@ def cut(
 def kept_alternatives(
     earlier: Sequence[EarlierPick], combinations: Sequence[Computed] = ()
 ) -> dict[int, set[int]]:
-    """The alternatives always kept, by item: those of the earlier choice still offered, and
-    those of the combinations computed by code."""
+    """The alternatives always kept, by item: those of the earlier choice still offered, on its
+    fare or on others alone, and those of the combinations computed by code."""
     kept: dict[int, set[int]] = {}
     for pick in earlier:
-        if pick.place is not None:
-            kept.setdefault(pick.pick.item, set()).add(pick.place[0])
+        alternative = pick.alternative if pick.place is None else pick.place[0]
+        if alternative is not None:
+            kept.setdefault(pick.pick.item, set()).add(alternative)
     for combination in combinations:
         for choice in combination.priced.choices:
             kept.setdefault(choice.item, set()).add(choice.alternative)

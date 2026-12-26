@@ -29,16 +29,16 @@ this trip" has one written form (`opened`). A right Front Desk could have sent e
 from its opening words: the opening says how its people are grouped, the rooms of each stay of
 more than one adult, which flights are bought together where it asks for a grouping, and its
 budget or that none is set. The cases of a new trip hold none. The
-104 cases are in seventeen groups, A to H, M, Q, T, R, W, L, X, V and J, every one of them under
+105 cases are in seventeen groups, A to H, M, Q, T, R, W, L, X, V and J, every one of them under
 the thresholds. A trip opened before a stay of several adults stated its rooms
 (`Fixture.opened_earlier`) is opened by no call of the tools now: it is served from the first
 step. What reaches Booking is the case's `expects` and `selection_after`; Booking's
 next step on it is design 05's.
 
 A trip's plans, under `include_plans`, are the plans of its fixture (`Fixture.plans`), each
-the plan recorded last for an item as `TripsView` returns it. Only the two trips of group V
-hold any; every other fixture returns an empty list. Each plan's note is one of the Planner's
-sentences, held once here as a constant of one line. A case whose right turn reads a trip's
+the plan recorded last for an item as `TripsView` returns it. Only the three trips of group V
+hold any; every other fixture returns an empty list. Each plan's note is made of the Planner's
+sentences, each held once here as a constant of one line. A case whose right turn reads a trip's
 plans names that trip (`Case.plans_read`), for count 7.
 
 A call of `request_trip` states the journeys, each with the parties making it, and the groups to
@@ -80,7 +80,7 @@ from collections.abc import Collection, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
-from typing import Annotated, Any, Literal, get_args
+from typing import Annotated, Literal
 
 from change_calls import Change, added, change_call, rooms_of, words_call
 from change_calls import removed as removed_part
@@ -90,8 +90,10 @@ from travel_agency.events.booking import (
     Budget,
     Child,
     Everything,
+    GivenUp,
     Items,
     Kinds,
+    NamedParty,
     Participation,
     Party,
     Pick,
@@ -1162,7 +1164,7 @@ def stay_pick(
 @dataclass(frozen=True)
 class NotMet:
     """A wish not met by an option, with the parties it is not met for: every party asking it,
-    or fewer. A case states it once, and `given_up` writes it as the contract declares it."""
+    or fewer. A case states it so, and `given_up` writes it as an entry of the contract."""
 
     wish: Wish
     parties: tuple[Party, ...]
@@ -1174,29 +1176,14 @@ class NotMet:
         if not set(numbers) <= set(self.wish.asked_by):
             raise ValueError(f"wish {self.wish.id} is asked by {self.wish.asked_by}, not {numbers}")
 
-    @property
-    def words(self) -> str:
-        """The wish in its own words, naming the parties where they are not all those asking."""
-        if {each.party for each in self.parties} == set(self.wish.asked_by):
-            return self.wish.words
-        return f"{self.wish.words}, for {' and '.join(each.name for each in self.parties)}"
 
-
-def given_up(itinerary: type[BaseModel], missed: Sequence[NotMet]) -> list[Any]:
-    """The wishes not met, in the shape declared by the `gives_up` of the contract's option:
-    the words of each, or an entry of each holding the wish and its parties, each with its number
-    and its name. Any other shape is refused."""
-    (declared,) = get_args(itinerary.model_fields["gives_up"].annotation)
-    if declared is str:
-        return [each.words for each in missed]
-    fields = declared.model_fields if hasattr(declared, "model_fields") else {}
-    if set(fields) != {"wish", "parties"}:
-        raise TypeError(f"{itinerary.__name__}.gives_up holds {declared}, no shape written here")
-    (named,) = get_args(fields["parties"].annotation)
+def given_up(missed: Sequence[NotMet]) -> list[GivenUp]:
+    """The wishes not met, each as an entry of the contract's `gives_up`: the wish and its parties,
+    each with its number and its name."""
     return [
-        declared(
+        GivenUp(
             wish=each.wish,
-            parties=[named(party=party.party, name=party.name) for party in each.parties],
+            parties=[NamedParty(party=party.party, name=party.name) for party in each.parties],
         )
         for each in missed
     ]
@@ -1212,7 +1199,7 @@ def option(
         rationale=rationale,
         picks=list(picks),
         total=money(total),
-        gives_up=given_up(TripItinerary, gives_up),
+        gives_up=given_up(gives_up),
         broken_limits=[],
     )
 
@@ -2002,11 +1989,14 @@ def first_only(fixture: Fixture, name: str, wishes: int) -> Fixture:
 # each where a value found no place among the plan's alternatives: as the Planner worded them
 # when the cases of group V were added. Each stands here alone, on one line, and every plan
 # holding it names the constant, so a later wording of the Planner's is carried into the cases
-# by changing this line alone.
+# by changing this line alone. The last constant holds the Planner's sentences on a search of
+# flights cut short by its budget (`search_cut_short`, the days moved adding up to 3), as worded
+# when V5 was added.
 FLIGHTS_NOTE = "Then, up to the plan's 64 alternatives: one choice for each departure time of day (in three-hour bands, each journey), airline, airport and pair of days not yet among those above, these taking turns in that order, then the next choices that are not near-copies of one above (the same airlines and days, every departure within an hour, the price within 2 percent); each the most balanced of those left on price, convenience and the soft wishes together, every measure scaled and summed, with no weights."
 FLIGHTS_NOTE_AS_MANY_AS_FIT = "Then, up to the plan's 64 alternatives: one choice for each departure time of day (in three-hour bands, each journey), airline, airport and pair of days not yet among those above, these taking turns in that order, as many as fit, then the next choices that are not near-copies of one above (the same airlines and days, every departure within an hour, the price within 2 percent); each the most balanced of those left on price, convenience and the soft wishes together, every measure scaled and summed, with no weights."
 STAYS_NOTE = "Then, up to the plan's 64 alternatives: one stay for each hotel and pair of dates not yet among those above, the two taking turns, then the next stays; each the most balanced of those left on price, stars, dates, nights, terms and the soft wishes together, every measure scaled and summed, with no weights."
 STAYS_NOTE_AS_MANY_AS_FIT = "Then, up to the plan's 64 alternatives: one stay for each hotel and pair of dates not yet among those above, the two taking turns, as many as fit, then the next stays; each the most balanced of those left on price, stars, dates, nights, terms and the soft wishes together, every measure scaled and summed, with no weights."
+SEARCH_CUT_SHORT_NOTE = "The search for tickets was cut short: on all their possible days, these journeys need more searches than the limit for one item. One-way tickets were searched for on every possible day. Tickets for several journeys were searched for in full wherever the days moved from those asked for, added up over all the journeys of the ticket, come to 3 or fewer. Beyond that, their search is not complete, so a better or cheaper choice may have been missed. A narrower range of days, around those most wanted, can be searched more fully."
 
 
 def found(rationale: str, pick: Pick) -> Alternative:
@@ -2150,6 +2140,66 @@ def _valencia_found() -> Fixture:
         opening="Hello, a week in Valencia for David and me, 5 to 12 July, flying from Boston "
         "and back. One booking for the two of us, with two rooms, and there is no budget to "
         "keep to.",
+    )
+
+
+def _stockholm_athens_found() -> Fixture:
+    """Four journeys in September, each open to two days either way: more searches than the
+    Planner's budget for one item, so its search was cut short, with every ticket moved by 3
+    days or fewer in all searched for. One proposal of two options; planning found three more
+    choices of flights, none costing less than option 1, one of them leaving on another day."""
+    days = (on(9, 3), on(9, 9), on(9, 15), on(9, 21))
+    places = ("BOS", "ARN", "WAW", "ATH", "BOS")
+    hours = (8, 2, 3, 11)
+    routes = list(zip(places, places[1:]))
+
+    def flown(carrier, h, m, total, leaving=days):
+        legs = [
+            (origin, destination, hour(day, h, m), flying)
+            for (origin, destination), day, flying in zip(routes, leaving, hours)
+        ]
+        return flights_pick(1, carrier, legs, total)
+
+    midday, morning = flown("LO", 12, 15, 1480), flown("SK", 9, 40, 1620)
+    a_day_later = (days[0], days[1], days[2], on(9, 22))
+    options = (
+        option(1, "Lowest price", "The lowest total found, leaving around midday.", [midday]),
+        option(2, "Mornings", "Every flight in the morning, a little dearer.", [morning]),
+    )
+    plan = plan_of(
+        5117,
+        1,
+        f"{SEARCH_CUT_SHORT_NOTE} {FLIGHTS_NOTE}",  # in the Planner's order, joined as it joins
+        found("midday departures", midday),
+        found("morning departures", morning),
+        found("afternoon departures", flown("LH", 15, 5, 1555)),
+        found("evening departures", flown("AF", 18, 30, 1690)),
+        found("home a day later", flown("LO", 12, 15, 1510, a_day_later)),
+    )
+    return Fixture(
+        name="stockholm_athens_found",
+        trip_id=5117,
+        status="proposed",
+        requirements=stated(
+            (party(1, "Anna"),),
+            [
+                flights(
+                    1,
+                    (1,),
+                    *[
+                        journey(origin, destination, day, 2)
+                        for (origin, destination), day in zip(routes, days)
+                    ],
+                )
+            ],
+        ),
+        proposals=(Proposed(1, 1, options),),
+        plans=(plan,),
+        opening="Hello! In September I'm visiting friends around Europe, on my own: Boston to "
+        "Stockholm on 3 September, Stockholm to Warsaw on 9 September, Warsaw to Athens on 15 "
+        "September, and Athens home to Boston on 21 September. Any of those flights could leave "
+        "up to two days sooner or later. My friends are putting me up, so no hotels, and I have "
+        "no budget in mind.",
     )
 
 
@@ -2362,6 +2412,7 @@ FIXTURES: dict[str, Fixture] = {
         _geneva_solo(2),
         _lisbon_found(),
         _valencia_found(),
+        _stockholm_athens_found(),
         _west_loop(),
         _baltic_tour(),
         _peru_loop(),
@@ -5194,6 +5245,10 @@ V3_SAID = (
 V4_SAID = (
     "If no hotel you found in Valencia costs less than the hotel of option 2, we'll take option 2."
 )
+V5_SAID = (
+    "Before I pick one: are these all the flights there are, or might there be something cheaper "
+    "on other days?"
+)
 
 
 def read_with_plans(trip: str) -> list[dict]:
@@ -5264,6 +5319,21 @@ GROUP_V = [
                 )
             ],
         ],
+    ),
+    Case(
+        id="V5",
+        group="V",
+        plans_read="stockholm_athens_found",
+        title="Whether every flight was found, or a cheaper one may exist on other days, after a "
+        "search cut short: the plans read, nothing staged",
+        trips=["stockholm_athens_found"],
+        steps=[
+            *proposed("stockholm_athens_found", at(MARCH_1, 11, 0)),
+            customer(V5_SAID, at(MARCH_8, 16, 20)),
+        ],
+        calls=[read_with_plans("stockholm_athens_found")],
+        answer="Not every ticket was searched for, so a cheaper one may exist. A narrower range "
+        "of days can be searched more fully.",
     ),
 ]
 

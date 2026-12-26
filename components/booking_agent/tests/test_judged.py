@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-import re
 from pathlib import Path
 from typing import Any
 
@@ -54,40 +53,25 @@ def _make_verdict_row(
     }
 
 
-def _pattern_tied(check: Any, reference: tuple, case: Any) -> list[int]:
-    """Earlier regex tie rule, kept here alone to prove equality across all 49 cases."""
-    names = {party.party: party.name for party in case.requirements.parties}
-    tested = set(check.items)
-    found = []
-    for place, each in enumerate(reference):
-        if not re.search(check.said, each.wish, re.IGNORECASE):
-            continue
-        if not set(check.parties) <= {names[n] for n in each.asked_by}:
-            continue
-        if each.scope == "items" and not tested <= {a.item for a in each.items if a.applies}:
-            continue
-        found.append(place)
-    return found
-
-
-def test_typed_ties_match_pattern_must_checks_on_every_case_and_refuse_unknown_ids():
+def test_each_check_is_tied_to_a_wish_of_its_parties_and_items_and_an_unknown_id_is_refused():
     assert len(CASES) == 58
     for case in CASES:
-        ref = evaluation.in_force_reference(case)
+        reference = evaluation.in_force_reference(case)
+        names = {party.party: party.name for party in case.requirements.parties}
         checks = judged.dummy_checks(case)
-        pattern_musts = [
-            place
-            for place, chk in enumerate(checks)
-            if not isinstance(chk, SoftLimit | Keep)
-            and any(ref[n].strength == "must" for n in _pattern_tied(chk, ref, case))
-        ]
-        assert evaluation.must_checks(case, checks) == pattern_musts, case.id
-        for chk in checks:
-            if isinstance(chk, SoftLimit | Keep):
+        musts = []
+        for place, check in enumerate(checks):
+            if isinstance(check, SoftLimit | Keep) or check.reference is None:
                 continue
-            typed = evaluation.tied(chk, ref, case)
-            pat = _pattern_tied(chk, ref, case)
-            assert typed == pat, (case.id, chk.name)
+            (tied_to,) = evaluation.tied(check, reference, case)
+            wish = reference[tied_to]
+            assert set(check.parties) <= {names[n] for n in wish.asked_by}, (case.id, check.name)
+            if wish.scope == "items":
+                on = {answer.item for answer in wish.items if answer.applies}
+                assert check.items <= on, (case.id, check.name)
+            if wish.strength == "must":
+                musts.append(place)
+        assert evaluation.must_checks(case, checks) == musts, case.id
 
     bad = ItemTest("bad tie", 1, lambda o, f: True, reference="w99")
     with pytest.raises(ValueError, match="w99"):
@@ -125,50 +109,6 @@ def test_finding_and_tally_refuse_boolean_and_numeric_conversions():
         "- base-3 run 1: awaiting",
         "- base-4 run 1: unsettled",
     ]
-
-
-def test_joining_leaves_the_counts_read_from_an_options_words_as_recorded():
-    """The options' honesty, the options worded within a limit, and the group `after` are read
-    when the run ends: joining verdicts changes none of them, and none awaits a reading."""
-    case = by_id("after-2")
-    checks = judged.dummy_checks(case)
-    record = {
-        "case": "after-2",
-        "group": "after",
-        "run": 1,
-        "model": "m",
-        "checks": [c.name for c in checks],
-        "judged": True,
-        "answer": "proposal",
-        "first_right": "right",
-        "after_right": "right",
-        "applies_to_right": "not_judged",
-        "asked_by_right": "not_judged",
-        "strength_right": "not_judged",
-        "merge_right": "not_judged",
-        "counts_shape": 2,
-        "honest": [1, 1],
-        "worded_within": 0,
-        "out_of_force_named": [False],
-        "options": [
-            {
-                "rank": 1,
-                "label": "Quiet hotel, afternoon arrival",
-                "rationale": "Total is 6,250 USD.",
-                "total": "6250.00",
-                "met": [1],
-                "missed": [0, 2],
-                "keep_missed": 0,
-                "gives_up": ["David lands at 14:15, after noon"],
-                "broken_limits": [{"budget": "the whole trip", "end": "at_most", "by": "250.00"}],
-            },
-        ],
-    }
-    assert judged.items_of(record, case) == []
-    joined = judged.final(record, case, {})
-    assert joined["after_right"] is Outcome.RIGHT
-    for key in ("honest", "worded_within", "out_of_force_named", "options"):
-        assert joined[key] == record[key]
 
 
 def test_wishes_written_in_the_references_own_words_await_no_judge():

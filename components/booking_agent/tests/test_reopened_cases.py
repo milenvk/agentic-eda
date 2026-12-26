@@ -149,10 +149,11 @@ def test_every_check_of_a_wish_or_a_rejection_is_told_from_a_pick_kept_by_its_cl
     }
 
 
-def leaving(hour: int, minute: int = 0):
+def leaving(hour: int, minute: int = 0, journey: int = 1):
     departs = datetime(2027, 5, 13, hour, minute, tzinfo=UTC)
     segment = SimpleNamespace(carrier="UN", number="1", departs=departs, arrives=departs)
-    return SimpleNamespace(kind="flights", journeys=[SimpleNamespace(segments=[segment])])
+    flown_ = SimpleNamespace(journey=journey, segments=[segment])
+    return SimpleNamespace(kind="flights", journeys=[flown_])
 
 
 def test_a_flight_refused_as_too_early_is_replaced_by_one_later_than_both_refused():
@@ -175,7 +176,7 @@ def test_a_flight_home_refused_as_too_early_is_replaced_by_one_later_than_it():
     # lapsed-4: the journey refused is the second of David's ticket, home at 06:00
     fare = SimpleNamespace(kind="flights", tickets=[])
     both = SimpleNamespace(
-        kind="flights", journeys=[*leaving(6, 45).journeys, *leaving(6).journeys]
+        kind="flights", journeys=[*leaving(6, 45).journeys, *leaving(6, journey=2).journeys]
     )
     earlier = {n: (leaving(12), fare) for n in range(1, 6)} | {2: (both, fare)}
     case = by_id("lapsed-4")
@@ -183,7 +184,8 @@ def test_a_flight_home_refused_as_too_early_is_replaced_by_one_later_than_it():
     (check,) = [c for c in checks if c.name == "David home later than the flight refused"]
     for at, met in (((6, 0), False), ((6, 1), True), ((9, 45), True), ((19, 45), True)):
         offered = SimpleNamespace(
-            kind="flights", journeys=[*leaving(23).journeys, *leaving(*at).journeys]
+            kind="flights",
+            journeys=[*leaving(23).journeys, *leaving(*at, journey=2).journeys],
         )
         assert check.tests[2](offered, fare) is met, at
 
@@ -266,7 +268,7 @@ def approved_with_a_stop(**raised) -> tuple:
     stop = lambda offered, fare: not nonstop(offered, fare)
     earlier = {**case.reopened.earlier, 1: [stop]}
     reopened = dataclasses.replace(case.reopened, earlier=earlier, judged=judged)
-    flights = of_parties("{party} nonstop", {1: nonstop, 3: nonstop}, "stop", ANNA, reference="w1")
+    flights = of_parties("{party} nonstop", {1: nonstop, 3: nonstop}, ANNA, reference="w1")
     checks = settling(
         lambda c: party_checks(judged.requirements, [flights]), case.reference, reopened
     )
@@ -601,11 +603,13 @@ def test_a_night_added_is_answered_by_the_flights_and_the_hotel_approved_on_the_
     cheaper = elsewhere(stayed(day(13), day(18), [1300]))
     plans = {**moved, 5: [cheaper, *moved[5]]}
     kept, best = judged_on(case, plans, earlier, picked(moved))
-    assert kept == best and kept.things_on_any_days == 5
-    # The three items changed cannot stand as approved, so the hotel approved and a cheaper one on
-    # the same terms are alike in all but the hotel kept on other days.
+    # The two flights home and the hotel in Lisbon cannot stand as approved, and all seven journeys
+    # and stays are kept on their days or on others.
+    assert kept == best and (kept.things, kept.things_on_any_days) == (4, 7)
+    # The hotel approved and a cheaper one on the same terms are alike in all but the hotel kept on
+    # other days.
     other, _ = judged_on(case, plans, earlier, picked(plans))
-    assert dataclasses.replace(other, things_on_any_days=5) == kept and other < best
+    assert dataclasses.replace(other, things_on_any_days=7) == kept and other < best
 
 
 def test_an_item_added_after_an_option_past_the_soft_limit_leaves_every_pick_approved():
@@ -746,6 +750,7 @@ def test_the_group_across_has_a_line_of_its_own():
             "run": run,
             "model": "m",
             "counts_shape": 2,
+            "options_shape": "entries",
             "applies_to_right": scope,
             "first_right": first,
             "honest": honest,

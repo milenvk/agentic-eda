@@ -100,9 +100,14 @@ class Unpriced:
     reasons: tuple[str, ...]
 
 
+def alternative_code(item: int, alternative: int) -> str:
+    """The code of an alternative, from its item's number and its place from 0."""
+    return f"{item}-{alternative + 1:02d}"
+
+
 def fare_code(item: int, alternative: int, fare: int) -> str:
-    """The code of a fare, from its item's number and its places from 0."""
-    return f"{item}-{alternative + 1:02d}{LETTERS[fare]}"
+    """The code of a fare: its alternative's code and a letter for its place, from 0."""
+    return f"{alternative_code(item, alternative)}{LETTERS[fare]}"
 
 
 def choice_of(code: str) -> Choice | None:

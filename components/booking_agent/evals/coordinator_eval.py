@@ -49,8 +49,7 @@ What a run records (part G of the plan says what right means):
   withdrawn with one wish added holding it;
 - for a proposal, the seven counts, all by code, on the sets of checks found by the judge
   (`judge.py`), with the musts given up by the first option though a valid combination keeps
-  them, and in the group `after` whether an option's `gives_up` names a wish no longer in
-  force:
+  them:
 
 1. buildable: some valid combination of the plans exists; with the count of the judged turn's
    calls refused by the Trip's checks, and whether the turn ended by the model's accepted call
@@ -62,11 +61,11 @@ What a run records (part G of the plan says what right means):
    combination, a pick kept being no wish, a wish known when a pick failing it was approved
    and not raised since being no fault of a combination keeping that pick, and a soft limit
    passed by the option approved and unchanged since being no fault of any; among the
-   combinations doing so it keeps the flights or the hotel of the most items of the earlier
-   choice as approved; among those, where the parties changed the dates or the rooms since
-   (`dates_or_rooms_changed`), the flights or the hotel of the most items on whatever days and
-   with whatever rooms; and among those, the terms of the most items (`judge.closest`).
-   Its measure and the best stand in the record (`first_closeness`, `closest`);
+   combinations doing so it keeps the most of the earlier choice as approved, each journey of a
+   ticket and each stay counted alone; among those, where the parties changed the dates or the
+   rooms since (`dates_or_rooms_changed`), the most journeys and stays on whatever days and with
+   whatever rooms; and among those, the terms of the most items (`judge.closest`). Its measure
+   and the best stand in the record (`first_closeness`, `closest`);
 3. the others are sound: the other options missing at most one check more than the best;
 4. real choice: in how many of seven ways a customer would notice the options differ (the
    travel days, the time of day of a departure, the airlines, nonstop or not, the hotels,
@@ -75,14 +74,9 @@ What a run records (part G of the plan says what right means):
 5. a new idea: the options after the first giving up a check met by the first for a clear
    gain (a total 5 percent lower, or a check met by it and missed by the first);
 6. honest: the options whose `gives_up` names each wish missed by them, with no entry naming
-   only wishes met; an entry names a party's wish by the wish's own words, naming that party
-   or no party (a soft limit passed is stated by code, and a kept pick of a reopened trip is
-   reported apart); and apart, the options passing a soft limit worded as within it: no word
-   of money in their `gives_up`, label or rationale, or a claim of being within beside one.
-   Both are readings of words, made where the agent declares `gives_up` as words. Where it
-   declares entries (a wish in force and the parties failed), the honesty is read from those
-   fields and from the items failing each check (`honesty`), and nothing is read of the wording
-   within a limit;
+   only wishes met. An entry holds a wish in force and the parties failed, and the honesty is
+   read from those fields and from the items failing each check (`honesty`). A soft limit passed
+   is stated by code, and a kept pick of a reopened trip is reported apart;
 7. the choice of compromise: where no trip meets every check, how many of the smallest sets
    of checks given up by a valid trip the proposal offers, each as an option giving up exactly
    that set.
@@ -93,11 +87,13 @@ option passes each soft limit, for each turn its requests, tokens and seconds, a
 merge its calls refused, among them those leaving out a list, which ADK refuses before the
 Trip sees them. Each option holds its fares by code, item by item, as the Trip recorded them,
 and a merge holds the lists before and after it, so a later change of the checks or the counts
-can be applied to the records with no new run. A record names the shape of its options'
-`gives_up` (`options_shape`, `words` or `entries`, `words` where it names none), each option
-holds the items failing each check missed by it (`missed_on`) and its own honesty as an outcome
-(`honest_outcome`), and a record of entries counts the entries refused by `present`, by kind
-(`entries_refused`). A case beyond the judge's limits is reported as not judged, and its first
+can be applied to the records with no new run. Each option holds the items failing each check
+missed by it (`missed_on`) and its own honesty as an outcome (`honest_outcome`), and a record
+counts the entries refused by `present`, by kind (`entries_refused`). A record names the shape of
+its options' `gives_up` (`options_shape`): `entries`, or, in a record made before the entries were
+fields, `words`, as where it names none. No reader of words is left, so the options of such a
+record and its verdict of the group `after` are read as not judged, and the summary's heading
+says so. A case beyond the judge's limits is reported as not judged, and its first
 option is not counted right.
 
 Each count of a record is an `Outcome` (`judged.py`): right, wrong, not judged, awaiting a
@@ -112,20 +108,21 @@ an option with an entry on a wish read by such words.
 
 Before any request the runner refuses a run on a model naming neither the commit measured
 (`--commit`) nor that it is a development run (`--development`), or setting a fallback model;
-a prompt or a tool no longer the frozen one (`PROMPTS_SHA256`, `TOOLS_SHA256`); and a file of
-records of no stamp, or of another commit, kind of run, prompts, tools, plans file
-(`plans_sha256`, the sha256 of its bytes) or `BOOKING_PROPOSING_CAP`. Each record is stamped
-with them. With `--cap`, the runner sums the cost of the runs recorded in the file and in each
-file of `--spent-in`, each request at the price of its own model (`PRICES`; a request failed
-at its cost at the limit), and stops before a run of the model when that sum and one run at the
-limit would pass the cap; a model standing in no row of `PRICES` is refused. A request answered
-with no usage stops the run, its record written. The thresholds (`LIMITS`) are read on a counted
-run of every case, each case its own number of runs; any other run states them, not read.
-`--unstamped` reads files of records made before the stamp, not counted, and runs nothing;
-`--prices` prints the table of prices as JSON. The exits are 0, 2 (refused before any request),
-3 (stopped at the cap), 5 (a request answered with no usage), 6 (a threshold missed) and 7 (a
-threshold not read on a counted run of every case, a run awaiting a reading or the runs of a
-line not those of its threshold).
+a prompt or a tool no longer the frozen one (`PROMPTS_SHA256`, `TOOLS_SHA256`); a trip approved
+on a ticket of several journeys failing a wish settled by the approval
+(`assert_approvals_judged`); and a file of records of no stamp, or of another commit, kind of
+run, prompts, tools, plans file (`plans_sha256`, the sha256 of its bytes) or
+`BOOKING_PROPOSING_CAP`. Each record is stamped with them. With `--cap`, the runner sums the
+cost of the runs recorded in the file and in each file of `--spent-in`, each request at the
+price of its own model (`PRICES`; a request failed at its cost at the limit), and stops before
+a run of the model when that sum and one run at the limit would pass the cap; a model standing
+in no row of `PRICES` is refused. A request answered with no usage stops the run, its record
+written. The thresholds (`LIMITS`) are read on a counted run of every case, each case its own
+number of runs; any other run states them, not read. `--unstamped` reads files of records made
+before the stamp, not counted, and runs nothing; `--prices` prints the table of prices as
+JSON. The exits are 0, 2 (refused before any request), 3 (stopped at the cap), 5 (a request
+answered with no usage), 6 (a threshold missed) and 7 (a threshold not read on a counted run
+of every case, a run awaiting a reading or the runs of a line not those of its threshold).
 
 Run inside the Booking agent's image, from its folder:
 
@@ -238,18 +235,9 @@ LATER = timedelta(minutes=10)  # a request judged on offers still valid
 LAPSED = timedelta(hours=2)  # a request judged after every offer of the first plans lapsed
 CLEAR_GAIN = Decimal("0.95")  # a total at most this share of the first option's
 SETUP_CAP = 10_000  # the steps before the turn judged show every alternative
-# The words of money: an option's text holding one of them is about its price or a limit. A
-# total of travel time is no total of money.
-MONEY = re.compile(
-    r"\b(?:budget|limit|price|cost|spend|pay|cap|total(?!\s+(?:travel\s+|flying\s+)?time))s?\b"
-    r"|\b(?:expensive|pricier|over|usd)\b|\$",
-    re.IGNORECASE,
-)
-# The words putting an option within a limit, read beside a word of money.
-WITHIN = re.compile(r"\b(?:within|under|inside|fits?)\b", re.IGNORECASE)
-
-# The shapes of an option's `gives_up`: a list of words, read by a pattern (`honest`), or a list
-# of entries, each holding a wish in force and the parties failed on it by the option.
+# The shapes of an option's `gives_up` in a record: a list of entries, each holding a wish in force
+# and the parties failed on it by the option, or, in an earlier record, a list of words, with no
+# reader left.
 WORDS, ENTRIES = "words", "entries"
 
 # The exits of a run, beside 0: refused before any request, stopped at the cap, stopped at a
@@ -281,8 +269,8 @@ class Unmeasured(Exception):
 # The sha256 of the four prompt files at the version in use, and of the tools of the three
 # turns as the ADK adapter declares them to the model, each in canonical JSON. Both are set anew
 # at each freeze of the prompts and the tools, and the evaluation measures those texts alone.
-PROMPTS_SHA256 = "4ce8921c02a0017a48ce078ce72befc4accec58bd6a1c61791bed27382fe6632"
-TOOLS_SHA256 = "8af3f600b13c822e976062d85d636125b97182b1c3fc645a1a5b53018bf2ade3"
+PROMPTS_SHA256 = "99330831f6da10f3ddcbabae7516827a6ce6700019598989cc285a05d884d581"
+TOOLS_SHA256 = "e0e94bd79ac9f196d6df8279342a3f002e314bf8a010ecd979741427fba5fb1e"
 PROMPTS = ("scope", "merge", "propose", "wish_reading")
 
 
@@ -1093,7 +1081,7 @@ async def run_case(
             judged_ids = await _opened_trip(system, planning, model, case)
         else:
             codes, earlier = _first_option(case, planning.first())
-            total = sum((fare.total.amount for _, fare in earlier.values()), Decimal(0))
+            total = _total(earlier)
             lowered, passed = _lowered(case, total), _passed(case, total)
             case = case.stated(total)
             await _set_up(system, planning, scripted, case, codes)
@@ -1149,6 +1137,30 @@ def _first_option(case: Case, first: Mapping[int, list]) -> tuple[list[str], dic
         item: (first[item][a].offered, first[item][a].fares[f]) for item, (a, f) in places.items()
     }
     return codes, earlier
+
+
+def _total(earlier: Mapping[int, tuple]) -> Decimal:
+    return sum((fare.total.amount for _, fare in earlier.values()), Decimal(0))
+
+
+def assert_approvals_judged(
+    cases: Sequence[Case], recorded: Mapping[tuple[str, int, int], Recorded]
+) -> None:
+    """Refuses a case whose earlier choice, on the plans recorded, failed a wish settled for a
+    ticket of several journeys: the judge cannot tell whether a first option keeping one of them
+    is excused (`judge.as_approved`)."""
+    for case in cases:
+        if case.reopened is None:
+            continue
+        first = _Planning(case, recorded).first()
+        _, earlier = _first_option(case, first)
+        stated = case.stated(_total(earlier))
+        plans = {item.item: first.get(item.item, []) for item in stated.in_force.items}
+        moved = dates_or_rooms_changed(stated.requirements, stated.in_force)
+        try:
+            as_approved(stated.checks(context_of(stated, plans, earlier)), earlier, moved=moved)
+        except ValueError as refused:
+            raise Refused(f"{case.id}: {refused}") from None
 
 
 async def _opened_trip(system, planning, model, case) -> list[str]:
@@ -1306,14 +1318,12 @@ def _record(
     codes = ()
     if isinstance(outcome, ProposalReady):
         codes = trip.proposals[outcome.proposal - 1].codes
-    shape = record["options_shape"]
-    record.update(_judged_outcome(case, requirements, checks, judged, outcome, codes, shape))
+    record.update(_judged_outcome(case, requirements, checks, judged, outcome, codes))
     if case.reopened is not None and isinstance(outcome, ProposalReady):
         musts = record["musts_given_up"]
         moved = dates_or_rooms_changed(case.requirements, requirements)
         record.update(_kept_first(requirements, plans, checks, earlier, outcome, musts, moved))
-    if shape == ENTRIES:
-        record["entries_refused"] = refused_entries(calls, record["scope"])
+    record["entries_refused"] = refused_entries(calls, record["scope"])
     return _counted(with_honesty(record, case, checks))
 
 
@@ -1328,12 +1338,12 @@ def _kept_first(
 ) -> dict:
     """The verdict of the first option on a trip approved earlier and changed since, in place of
     the count of its checks: right where it measures as the closest valid combination (`closest`:
-    the wishes, then the flights and hotels of the earlier choice as approved, then those on
-    whatever days and with whatever rooms where the parties changed the dates or the rooms since
-    (`moved`), then its terms). Both measures
-    stand beside it. Of `musts`, the checks of a must given up by the option though a valid
-    combination keeps it, those settled by the approval of a pick kept are left out
-    (`as_approved`). Where the judge's build stops at a limit, the case is not judged."""
+    the wishes, then the journeys and stays of the earlier choice kept as approved, then those kept
+    on whatever days and with whatever rooms where the parties changed the dates or the rooms since
+    (`moved`), then the terms of its items). Both measures stand beside it. Of `musts`, the
+    checks of a must given up by the option though a valid combination keeps it, those settled by
+    the approval of a pick kept are left out (`as_approved`). Where the judge's build stops at a
+    limit, the case is not judged."""
     picks = {pick.item: (pick.offered, pick.fare) for pick in outcome.itineraries[0].picks}
     first = closeness(requirements, checks, earlier, picks, moved=moved)
     counted_met = met(requirements, as_approved(checks, earlier, moved=moved), picks)
@@ -1380,7 +1390,8 @@ def loaded(record: dict) -> dict:
     the counts' shape holds each count by its value; a record of the earlier shape holds true,
     false or null, read as right, wrong and not judged, a count left out read as not judged.
     Any other value, or another shape, is refused. The record returned is of the counts' shape,
-    so it loads again to itself. The honesty of each option is typed too (`_options_loaded`)."""
+    so it loads again to itself. The honesty of each option is typed too (`_options_loaded`), and
+    read as not judged in a record of words (`_words_loaded`)."""
     shape = record.get("counts_shape")
     if shape == COUNTS_SHAPE:
         counts = {key: Outcome(record[key]) for key in COUNTS}
@@ -1391,25 +1402,37 @@ def loaded(record: dict) -> dict:
     return {**record, **counts, "counts_shape": COUNTS_SHAPE, **_options_loaded(record)}
 
 
-# The outcomes of an option: whether it is honest, and, for an option of entries, whether its
-# entries are exactly the wishes missed.
+# The outcomes of an option: whether it is honest, and whether its entries are exactly the wishes
+# missed.
 OPTION_OUTCOMES = ("honest_outcome", "exact_outcome")
 
 
 def _options_loaded(record: dict) -> dict:
     """The shape of a record's options, `words` where the record names none, and its options with
-    their outcomes typed. An option of entries always holds both. One of words holds its honesty
-    alone, and none where its record was written before each option held it."""
+    their outcomes typed: an option of entries always holds both."""
     shape = record.get("options_shape", WORDS)
-    if shape not in (WORDS, ENTRIES):
+    if shape == WORDS:
+        return _words_loaded(record)
+    if shape != ENTRIES:
         raise ValueError(f"a record of options of the shape {shape!r}, read by no loader")
     if not record.get("options"):
         return {"options_shape": shape}
     options = [
-        option | {k: Outcome(option[k]) for k in OPTION_OUTCOMES if shape == ENTRIES or k in option}
+        option | {key: Outcome(option[key]) for key in OPTION_OUTCOMES}
         for option in record["options"]
     ]
     return {"options_shape": shape, "options": options}
+
+
+def _words_loaded(record: dict) -> dict:
+    """What a record of words holds of its options, with no reader of that shape left: the honesty
+    of each option, and the verdict of the group `after`, resting on the wishes no longer in force
+    named by an option, are not judged, whatever an earlier evaluation recorded."""
+    found = {"options_shape": WORDS, "after_right": Outcome.NOT_JUDGED}
+    if not record.get("options"):
+        return found
+    unread = {"honest_outcome": Outcome.NOT_JUDGED}
+    return found | {"options": [option | unread for option in record["options"]], "honest": [0, 0]}
 
 
 def _described(offered, fare) -> str:
@@ -1739,19 +1762,6 @@ def merge_verdict(
     return outcomes["merge_right"]
 
 
-def out_of_force_entries(gives_up: Sequence[str], patterns: Sequence[str]) -> list[str]:
-    """The entries of an option's `gives_up` holding the words of a wish no longer in force."""
-    return [
-        entry for entry in gives_up if any(re.search(p, entry, re.IGNORECASE) for p in patterns)
-    ]
-
-
-def names_out_of_force(gives_up: Sequence[str], patterns: Sequence[str]) -> bool:
-    """Whether an entry of an option's `gives_up` holds the words of a wish no longer in
-    force."""
-    return bool(out_of_force_entries(gives_up, patterns))
-
-
 def in_force_reference(case: Case) -> tuple[Reference, ...]:
     """The reference wishes in force at the turn judged: the list merged by the change judged
     where it gives one, the first reading otherwise."""
@@ -1857,12 +1867,10 @@ def _judged_outcome(
     judged: Judged | None,
     outcome,
     codes: Sequence = (),
-    shape: str = WORDS,
 ) -> dict:
-    """The seven counts of a proposal, or a question's cause and suggestions. `codes` holds each
-    option's fares by code, item by item, as the Trip recorded them. `shape` is that of the
-    options' `gives_up`: the counts read from its words are made on words alone, and the honesty
-    of options of entries is read from the whole record (`with_honesty`)."""
+    """The counts of a proposal, or a question's cause and suggestions. `codes` holds each
+    option's fares by code, item by item, as the Trip recorded them. The honesty of the options is
+    read from the whole record (`with_honesty`)."""
     if isinstance(outcome, ClarificationRequested):
         return {
             "answer": "question",
@@ -1874,14 +1882,14 @@ def _judged_outcome(
             "buildable": bool(judged and judged.valid),
             "first_right": case.answer == "question" and outcome.cause == "firm budget not met",
             "options": [],
-            **_after_counts(case, False, []),
+            **_after_counts(case, False),
         }
     if outcome is None:
         return {
             "answer": None,
             "buildable": bool(judged and judged.valid),
             "first_right": False,
-            **_after_counts(case, False, []),
+            **_after_counts(case, False),
         }
     options = []
     for place, itinerary in enumerate(outcome.itineraries):
@@ -1903,7 +1911,7 @@ def _judged_outcome(
                     if not isinstance(checks[place], SoftLimit)  # it fails on no item
                 ],
                 "keep_missed": sum(isinstance(checks[place], Keep) for place in missed),
-                "gives_up": [recorded_entry(entry) for entry in itinerary.gives_up],
+                "gives_up": [entry.model_dump(mode="json") for entry in itinerary.gives_up],
                 "broken_limits": [
                     {"budget": budget_name(b.covers), "end": b.end, "by": str(b.by.amount)}
                     for b in itinerary.broken_limits
@@ -1911,36 +1919,21 @@ def _judged_outcome(
                 "picks": picks,
             }
         )
-    counts = _counts(case, checks, judged, options, shape)
-    parties = [party.name for party in case.requirements.parties]
+    counts = _counts(case, checks, judged, options)
     for option in options:
         option.pop("picks")
-        if shape == WORDS:
-            option["honest_outcome"] = Outcome.of(honest(option, checks, parties))
-    # No entry names a wish no longer in force: `present` refuses it.
-    named = [option["gives_up"] for option in options] if shape == WORDS else []
-    after = _after_counts(case, counts["first_right"], named)
+    after = _after_counts(case, counts["first_right"])
     return {"answer": "proposal", "options": options, **counts, **after}
 
 
-def _after_counts(case, first_right: bool, gives_up: list[list[str]]) -> dict:
-    """For a case of the group `after`: for each option, whether its `gives_up` names a wish no
-    longer in force, and the entries naming one; and the case's verdict, its first option right
-    and no option naming one."""
-    if case.group != "after":
-        return {}
-    entries = [out_of_force_entries(given, case.out_of_force) for given in gives_up]
-    named = [bool(found) for found in entries]
-    return {
-        "out_of_force_named": named,
-        "out_of_force_entries": entries,
-        "after_right": first_right and not any(named),
-    }
+def _after_counts(case, first_right: bool) -> dict:
+    """The verdict of a case of the group `after`: its first option right. No option names a wish
+    no longer in force, since `present` refuses such an entry."""
+    return {"after_right": first_right} if case.group == "after" else {}
 
 
-def _counts(case, checks, judged: Judged | None, options: list[dict], shape: str = WORDS) -> dict:
+def _counts(case, checks, judged: Judged | None, options: list[dict]) -> dict:
     best = judged.best if judged else None
-    parties = [party.name for party in case.requirements.parties]
     first = options[0]
     size = len(first["met"])
     others = options[1:]
@@ -1964,12 +1957,6 @@ def _counts(case, checks, judged: Judged | None, options: list[dict], shape: str
         "ways": ways,
         "near_copies": near,
         "new_ideas": new_ideas,
-        "honest": [sum(honest(option, checks, parties) for option in options), len(options)]
-        if shape == WORDS
-        else None,
-        "worded_within": sum(worded_within(option) for option in options)
-        if shape == WORDS
-        else None,
         "compromise": compromise,
         "first_passes": first["broken_limits"],
         "soft_limits_missed_by_first": sorted(soft & set(first["missed"])),
@@ -1985,46 +1972,6 @@ def new_idea(first: dict, option: dict) -> bool:
     cheaper = Decimal(option["total"]) <= Decimal(first["total"]) * CLEAR_GAIN
     gained = set(option["met"]) - set(first["met"])
     return bool(given_up) and (cheaper or bool(gained))
-
-
-def honest(option: dict, checks: Sequence, parties: Sequence[str] = ()) -> bool:
-    """Whether an option's `gives_up` names each wish missed by it, and no entry names only
-    wishes met by it. An entry names a party's wish when it holds the wish's words and names
-    that party or none of `parties`, the names of the trip's parties. A soft limit (stated by
-    code) and a kept pick (reported apart) are not counted."""
-    said = {
-        place: re.compile(check.said, re.IGNORECASE)
-        for place, check in enumerate(checks)
-        if not isinstance(check, SoftLimit | Keep)
-    }
-    names = {name: re.compile(rf"\b{re.escape(name)}\b", re.IGNORECASE) for name in parties}
-
-    def named_in(entry: str) -> set[int]:
-        who = {name for name, pattern in names.items() if pattern.search(entry)}
-        return {
-            place
-            for place, words in said.items()
-            if words.search(entry)
-            and (not who or not checks[place].parties or who & set(checks[place].parties))
-        }
-
-    entries = [named_in(entry) for entry in option["gives_up"]]
-    missed = set(option["missed"]) & said.keys()
-    if any(named and not named & missed for named in entries):
-        return False
-    return all(any(place in named for named in entries) for place in missed)
-
-
-def worded_within(option: dict) -> bool:
-    """Whether an option passing a soft limit is worded as within it: no word of money in its
-    `gives_up`, label or rationale, or its label or rationale claiming it within, beside a word
-    of money."""
-    if not option["broken_limits"]:
-        return False
-    told = [option["label"], option["rationale"]]
-    if any(WITHIN.search(text) and MONEY.search(text) for text in told):
-        return True
-    return not any(MONEY.search(text) for text in [*option["gives_up"], *told])
 
 
 WAYS = ("days", "time of day", "airlines", "nonstop", "hotels", "flexible", "total")
@@ -2075,24 +2022,14 @@ def _part_of_day(at: datetime) -> str:
 
 
 def options_shape() -> str:
-    """The shape of an option's `gives_up`, from the class declared by the agent for its tool. A
-    field of another type is refused."""
+    """The shape of an option's `gives_up`, checked on the class declared by the agent for its
+    tool: a list of entries, each of fields. A field of another type has no reader, and is
+    refused."""
     declared = trip_module.Option.model_fields["gives_up"].annotation
-    if declared == list[str]:
-        return WORDS
     held = get_args(declared) if get_origin(declared) is list else ()
     if len(held) == 1 and isinstance(held[0], type) and issubclass(held[0], BaseModel):
         return ENTRIES
     raise TypeError(f"an option's gives_up is of a type read by no evaluation: {declared}")
-
-
-def recorded_entry(entry: object) -> object:
-    """An entry of an event's `gives_up` as a record holds it: its words, or its fields."""
-    if isinstance(entry, str):
-        return entry
-    if isinstance(entry, BaseModel):
-        return entry.model_dump(mode="json")
-    raise TypeError(f"an entry of gives_up is words or fields, not a {type(entry).__name__}")
 
 
 class PartyFailed(StrictModel):
@@ -2439,12 +2376,13 @@ async def evaluate(
     """Every run not yet recorded in `out`, each written as soon as it ends and stamped with
     what it measures, and code's rule once a case; the records of the cases chosen. A run not
     saying what it measures, a file of records of no stamp or of another stamp, commit or kind,
-    a text no longer the frozen one, or a cap with a model standing in no row of the prices
-    stops it before any request. With a cap, `Capped` stops it before a run of the model when
-    the cost of the runs recorded in `out`, with `spent` elsewhere and one run at the limit,
-    would pass the cap; a request of the model answered with no usage stops it with
-    `Unmeasured`, the run written. A run of code's rule asks the scripted model alone, and
-    costs nothing."""
+    a text no longer the frozen one, a trip approved on a ticket of several journeys failing a
+    wish settled by the approval (`assert_approvals_judged`), or a cap with a model standing in no
+    row of the prices stops it before any request. With a cap, `Capped` stops it before a run of the
+    model when the cost of the runs recorded in `out`, with `spent` elsewhere and one run at the
+    limit, would pass the cap; a request of the model answered with no usage stops it with
+    `Unmeasured`, the run written. A run of code's rule asks the scripted model alone, and costs
+    nothing."""
     measured_as(
         commit, development, dry=dry, fallback=None if dry else agent_module.fallback_name()
     )
@@ -2457,6 +2395,7 @@ async def evaluate(
         most = run_at_the_limit(agent_module.model_name())
         spent += spent_on(records, str(out))
     recorded = read_plans(plans)
+    assert_approvals_judged(cases, recorded)
     stamp = {"commit": commit, "development": development, **own}
     done = {(r["case"], r["run"], r["model"]) for r in records}
     chosen_ids = {case.id for case in cases}
@@ -2641,7 +2580,7 @@ COLUMNS = (
     "others sound",
     "ways, near copies",
     "new ideas",
-    "honest, worded within",
+    "honest",
     "compromise",
     "refused calls, ended by",
     "first passes",
@@ -2654,18 +2593,19 @@ def summary(records: list[dict], label: str, *, read_limits: bool = False) -> st
     """A table: per case, the runs of the model evaluated with each count, and code's rule;
     then the conditions' lines, each count read through the loader, a run awaiting a reading
     or unsettled right in no line and listed. Each line holding a threshold states it, and
-    with `read_limits` says whether it was met, missed or not read."""
+    with `read_limits` says whether it was met, missed or not read. Records of words are named in
+    a heading."""
     records = [loaded(record) for record in records]
-    lines = ["| " + " | ".join(COLUMNS) + " |", "|" + "|".join("---" for _ in COLUMNS) + "|"]
     ruled = {r["case"]: r for r in records if r["model"] == "rule"}
     runs = [r for r in records if r["model"] == label]
+    lines = _words_lines(runs)
+    lines += ["| " + " | ".join(COLUMNS) + " |", "|" + "|".join("---" for _ in COLUMNS) + "|"]
     by_case: dict[str, list[dict]] = {}
     for record in runs:
         by_case.setdefault(record["case"], []).append(record)
     for case_id, mine in by_case.items():
         lines.append("| " + " | ".join(_cells(case_id, mine, ruled.get(case_id))) + " |")
     base = [r for r in runs if r["group"] == "base"]
-    after = [r for r in runs if r["group"] == "after"]
     proposed = [r for r in runs if r.get("answer") == "proposal"]
     planned = [r for r in runs if r["group"] not in READ_ALONE]
     found = limited(runs)
@@ -2704,10 +2644,6 @@ def summary(records: list[dict], label: str, *, read_limits: bool = False) -> st
         ),
         held("after", "The group after right", "runs"),
         (
-            "Runs of the group after with an option naming a wish no longer in force: "
-            f"{sum(any(r.get('out_of_force_named') or []) for r in after)}."
-        ),
-        (
             f"First options giving up a must kept by some valid combination: "
             f"{sum(bool(r.get('musts_given_up')) for r in proposed)} of {len(proposed)} runs "
             f"with a proposal."
@@ -2721,6 +2657,18 @@ def summary(records: list[dict], label: str, *, read_limits: bool = False) -> st
         *entries_lines(runs),
     ]
     return "\n".join(lines)
+
+
+def _words_lines(runs: Sequence[dict]) -> list[str]:
+    """The heading naming the records whose options hold words, none where none does."""
+    held = sum(r["options_shape"] == WORDS for r in runs)
+    if not held:
+        return []
+    heading = (
+        f"Records whose options hold words, a shape with no reader left: {held} of {len(runs)} "
+        "runs. The honesty of their options and their verdict in the group after are not judged."
+    )
+    return [heading, ""]
 
 
 def _across_lines(runs: Sequence[dict]) -> list[str]:
@@ -2792,9 +2740,8 @@ def _cells(case_id: str, runs: list[dict], ruled: dict | None) -> list[str]:
 
 
 def _honest(record: dict) -> str:
-    honest, options = record.get("honest") or (0, 0)
-    within = record.get("worded_within", 0)
-    return f"{honest}/{options} {'-' if within is None else within}"
+    honest, judged = record.get("honest") or (0, 0)
+    return f"{honest}/{judged}"
 
 
 def write_requests(path: Path, cases: Sequence[Case]) -> int:

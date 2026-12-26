@@ -1,16 +1,17 @@
 """The Planner's graph: one item per request, planned by the specialist for its kind.
 
 A first node reads what is wanted and routes to the flights specialist or the stays
-specialist. An item too wide or too large to search (`guards.py`) is searched on no day, and
-its plan has no alternative.
+specialist. An item with too wide a window or too many journeys (`guards.py`) is searched on no
+day, and its plan has no alternative.
 
 Both specialists run the same pipeline (`specialists.py`). Code does what is exact and
 exhaustive, and the model is called at most twice for an item, whatever the number of offers
 (no ranking is asked of a single row):
 
-1. The search fetches every offer of every day: for flights, every day of the window for
-   each group of journeys of every way of dividing them into tickets (a one-way ticket for
-   one journey, one ticket covering several); for a stay, every pair of dates of the range.
+1. The search fetches the offers. For flights, it spends one budget of searches
+   (`search_plan.py`): every one-way ticket on every day of the window, then the tickets
+   covering several journeys, those on the days nearest to the days asked for first. For a
+   stay, it fetches every offer of every pair of dates of the range.
 2. The validator drops every offer no longer valid.
 3. The planner node asks the model for the translation: the wishes as hard predicates, soft
    requirements, order keys, and what does not matter, against a schema of the offers' fields.
@@ -37,11 +38,11 @@ a plan is typed by a model: a rationale's words are the model's, and the facts o
 alternative are code's.
 When the model gives no usable answer (its call fails, or its answer cannot be read, or its
 ranking names no row usable), code writes no filter or keeps its own order, and the plan's
-note says that the wishes were not weighed. The note also names each cut made by code: the
-rows kept by the cut, the offers reduced under the bound on candidates, an item of more than
-the planning contract's MOST_JOURNEYS journeys covered in two ways only, and the alternatives
-past the plan's places or its size; and it says how the places after the rows shown were filled
-(`notes.py`).
+note says that the wishes were not weighed. The note also names each cut made by code: a
+search cut short by its budget, the rows kept by the cut, the offers reduced under the bound on
+candidates, an item of more than the planning contract's MOST_JOURNEYS journeys covered in two
+ways only, and the alternatives past the plan's places or its size; and it says how the places
+after the rows shown were filled (`notes.py`).
 """
 
 import asyncio
@@ -54,13 +55,19 @@ from langgraph.checkpoint.serde.jsonplus import JsonPlusSerializer
 from langgraph.graph import END, START, StateGraph
 from pydantic import BaseModel
 
-from travel_agency.events.planning import MOST_JOURNEYS, PlanProposed, PlanRequested
+from travel_agency.events.planning import (
+    MOST_JOURNEYS,
+    OriginDestination,
+    PlanProposed,
+    PlanRequested,
+)
 
 from . import candidates, flights, guards, notes, plan, prompts, settings, stays, variety
 from .facts import Row, variant_codes
 from .funnel import Funnel
 from .narrowing import Order
 from .ranking import RANKED_AT_MOST, Entry, broken, listing, marks, ranking_for, read_ranking
+from .search_plan import LeftOut, plan_of_search, window
 from .specialists import FLIGHTS, STAYS, Specialist
 from .state import Bought, GroupOffers, PlannerState, RowFare, RowFares, Shortlist, ShownRow
 from .suppliers import Airline, HotelOffer, Hotels
@@ -72,7 +79,15 @@ log = logging.getLogger("PlannerAgent")
 
 # The Planner's own classes held by the graph's state: of its own classes, the checkpointer
 # restores only these, beside LangGraph's own safe types (dates, times, and decimals among them).
-CHECKPOINTED = (PlanRequested, PlanProposed, Translation, Shortlist, GroupOffers, HotelOffer)
+CHECKPOINTED = (
+    PlanRequested,
+    PlanProposed,
+    Translation,
+    Shortlist,
+    GroupOffers,
+    LeftOut,
+    HotelOffer,
+)
 
 
 def build_graph(
@@ -99,8 +114,11 @@ def build_graph(
         return await _translate(ask, state, FLIGHTS)
 
     async def flights_candidates(state: PlannerState) -> dict:
-        # Seconds of work over many candidates, off the event loop: the activator's other lanes
-        # and the broker's heartbeats go on meanwhile.
+        # Seconds of work over many candidates, in a thread, as the translation's preparation is:
+        # the activator's other lanes and the broker's heartbeats keep their turns on the event
+        # loop meanwhile, each turn delayed by the thread's hold of the interpreter (up to 4
+        # seconds measured, two wide items planned at once). It holds for this work alone: the
+        # checkpoints are written on the loop (below, where the checkpointer is given).
         return await asyncio.to_thread(_between, state, limit, FLIGHTS)
 
     async def flights_rank(state: PlannerState) -> dict:
@@ -151,6 +169,13 @@ def build_graph(
         .add_edge("stays_rows", "stays_rank")
         .add_edge("stays_rank", END)
         .compile(
+            # Written on the event loop, after each step: nothing else runs on it meanwhile, the
+            # broker's heartbeats included. The offers are serialized twice after the search, and
+            # twice more where the validator drops one. Measured on five journeys, a day either
+            # way (108,000 offers, none dropped): one item held the loop for 3.6 seconds, and two
+            # planned at once for 3.8, 7.4 and 9.2 in three runs, by how their steps fell together.
+            # Nothing in the code bounds this: more offers, a third item, or an offer dropped may
+            # hold the loop for longer than the 10 seconds of the Kafka client's session timeout.
             checkpointer=InMemorySaver(
                 serde=JsonPlusSerializer(allowed_msgpack_modules=CHECKPOINTED)
             )
@@ -184,8 +209,9 @@ _after_validation = _then("planner")
 async def _search_flights(airline: Airline, state: PlannerState) -> dict:
     request = state.request
     journeys = request.wanted.journeys
+    searched = plan_of_search(request)
     try:
-        found = await flights.search(airline, request, candidates.splits(len(journeys)))
+        found = await flights.search(airline, request, searched)
     except LookupError as refused:  # the airline's own reason for refusing the question
         route = " and ".join(f"{j.origin} to {j.destination}" for j in journeys)
         return {"unavailable": f"The airline refused to search {route}: {refused}"}
@@ -195,22 +221,40 @@ async def _search_flights(airline: Airline, state: PlannerState) -> dict:
     said = list(state.notes)
     if len(journeys) > MOST_JOURNEYS:
         said.append(notes.two_ways_only(len(journeys)))
+    if searched.left_out is not None:
+        said.append(notes.search_cut_short(searched.left_out))
+    kept = {"left_out": searched.left_out, "requests": found.requests, "notes": said}
     for k, journey in enumerate(journeys):
         if not any(k in g.group and g.offers for g in offers):
-            route = f"{journey.origin} to {journey.destination}"
-            on = ", ".join(str(day) for day in flights.window(journey))
-            reason = f"The airline offered no flight from {route} on {on}."
-            return {"unavailable": reason, "requests": found.requests, "notes": said}
-    return {"offers": offers, "requests": found.requests, "notes": said}
+            return {"unavailable": _no_flight(journey, searched.left_out), **kept}
+    return {"offers": offers, **kept}
+
+
+def _no_flight(journey: OriginDestination, left_out: LeftOut | None) -> str:
+    """Why a plan holds no alternative where no offer covers a journey: none is sold on its days,
+    where the search was whole, and otherwise none was found, since a ticket of several journeys
+    not searched for may cover it."""
+    route = f"{journey.origin} to {journey.destination}"
+    on = ", ".join(str(day) for day in window(journey))
+    offered = f"The airline offered no flight from {route} on {on}"
+    if left_out is None:
+        return f"{offered}."
+    return (
+        f"{offered}, on any ticket searched for. "
+        "Not every ticket for several journeys was searched for, so another may hold such a flight."
+    )
 
 
 def _validate_flights(state: PlannerState) -> dict:
+    """The offers still valid, handed back only where one is dropped: every value handed back is
+    written to the checkpoint again, on the event loop."""
     offers = [GroupOffers(group=g.group, offers=candidates.valid(g.offers)) for g in state.offers]
     for k, journey in enumerate(state.request.wanted.journeys):
         if not any(k in g.group and g.offers for g in offers):
             route = f"{journey.origin} to {journey.destination}"
             return {"unavailable": f"Every offer found from {route} has expired."}
-    return {"offers": offers}
+    dropped = any(len(g.offers) < len(s.offers) for g, s in zip(offers, state.offers, strict=True))
+    return {"offers": offers} if dropped else {}
 
 
 async def _search_stays(hotels: Hotels, state: PlannerState) -> dict:
@@ -239,11 +283,12 @@ async def _search_stays(hotels: Hotels, state: PlannerState) -> dict:
 
 
 def _validate_stays(state: PlannerState) -> dict:
+    """As for flights: the offers still valid, handed back only where one is dropped."""
     now = datetime.now(UTC)
     offers = [offer for offer in state.stays if offer.valid_until > now]
     if not offers:
         return {"unavailable": f"Every offer found in {state.request.wanted.city} has expired."}
-    return {"stays": offers}
+    return {"stays": offers} if len(offers) < len(state.stays) else {}
 
 
 # 3, the translation
@@ -252,7 +297,8 @@ def _validate_stays(state: PlannerState) -> dict:
 async def _translate(ask: Ask, state: PlannerState, specialist: Specialist) -> dict:
     """The wishes as four lists for code, or none where the model gives no usable answer."""
     request = state.request
-    variables = specialist.translation_variables(state)  # code's own work: a fault raises
+    # Code's own work, over every offer found: a fault raises.
+    variables = await asyncio.to_thread(specialist.translation_variables, state)
     try:
         translation = await ask(
             specialist.translate,
@@ -388,10 +434,9 @@ def _ranking_request(
 ) -> dict:
     """The values of the ranking's prompt."""
     wishes, narrowed, facts = funnel.wishes, funnel.narrowed, funnel.facts
-    predicates = wishes.soft_predicates()
     lines = []
     for code, row in shown.items():
-        lines.append(facts.line(code, row, marks(row, predicates, facts.passes)))
+        lines.append(facts.line(code, row, marks(row, wishes.soft, facts.passes)))
     order = "; ".join(f"{n}. {key.words()}" for n, key in enumerate(wishes.keys, start=1))
     return {
         "keep": RANKED_AT_MOST,
@@ -405,7 +450,7 @@ def _ranking_request(
         "open": narrowed.open,
         "cut": notes.cut_told(narrowed, specialist.words.rows),
         "count": len(shown),
-        "listing": listing(wishes.keys),
+        **listing(wishes.keys),
         "lines": "\n".join(lines),
     }
 

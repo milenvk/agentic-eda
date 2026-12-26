@@ -239,6 +239,29 @@ def test_an_answer_with_an_importance_outside_high_normal_and_low_is_no_translat
     assert soft["properties"]["importance"]["enum"] == ["high", "normal", "low"]
 
 
+def test_an_answer_leaving_out_a_list_or_a_field_is_no_translation():
+    """Every list of the answer and every field of an entry is asked for: one left out is never
+    read as an empty list or as a value of the model's."""
+    nonstop = predicate("stops")
+    whole = translation(
+        hard=[nonstop],
+        soft=[SoftText(text="nonstop", importance="normal", predicate=nonstop)],
+        order=[KeyText(field="total", direction="lower", journey=None, reading="")],
+        does_not_matter=["day"],
+    ).model_dump()
+    assert Translation.model_validate_json(json.dumps(whole))
+
+    for name in whole:
+        with pytest.raises(ValidationError, match=name):
+            Translation.model_validate({k: v for k, v in whole.items() if k != name})
+    for name in ("hard", "soft", "order"):
+        (entry,) = whole[name]
+        for field in entry:
+            short = {k: v for k, v in entry.items() if k != field}
+            with pytest.raises(ValidationError, match=field):
+                Translation.model_validate({**whole, name: [short]})
+
+
 def test_a_soft_requirement_with_no_text_takes_its_predicates_reading():
     wishes = read(
         translation(

@@ -19,6 +19,7 @@ RULES: dict[str, list[tuple[str, str]]] = {
     "scope": [
         ("scope_role", "You read the wishes of the parties of a trip"),
         ("scope_separate_wishes", "Break the text into separate wishes"),
+        ("scope_every_wish", "and record every one, whichever party asks it"),
         ("scope_only_the_text_states_wishes", "Only the parties' text states wishes"),
         ("scope_answer_by_a_call", "Give your answer by a call of `scope`, never as text"),
         ("scope_the_writer", "The text is written by:"),
@@ -28,7 +29,14 @@ RULES: dict[str, list[tuple[str, str]]] = {
         ("merge_answer_by_a_call", "Give your answer by a call of `merge`, never as text"),
         ("merge_list_read_first", "Read the new words against the list first"),
         ("merge_taken_back", "A wish in force is withdrawn where the words take it back"),
-        ("merge_said_again", "A wish in force said again in other words is no change"),
+        (
+            "merge_said_again",
+            "A wish in force said again in other words, and altered in nothing else",
+        ),
+        (
+            "merge_keep_the_words",
+            "keeps the words shown in the list, its `wish` left null, unless what it asks has changed",
+        ),
         ("merge_another_partys_wish", "Another party's wish stands, even where the new words ask"),
         ("merge_stated_by_no_wish", "A wish stated by the new words and by no wish in force"),
         (
@@ -42,7 +50,7 @@ RULES: dict[str, list[tuple[str, str]]] = {
         ("merge_only_new_words", "Only the new words state what the parties now wish"),
         (
             "merge_changed_items",
-            "write in `changed` every wish in force of scope `items` that is not withdrawn",
+            "name in `changed` every wish in force of scope `items` that is not withdrawn",
         ),
         ("merge_the_writer", "The new words are written by:"),
     ],
@@ -67,7 +75,11 @@ RULES: dict[str, list[tuple[str, str]]] = {
             "wish_reading_several_parties",
             "A wish stated for several parties at once is each party's own",
         ),
-        ("wish_reading_in_doubt", "every other wish, and any wish in doubt"),
+        (
+            "wish_reading_manner_of_asking",
+            "by what the parties say of the wish, not by how politely or how briefly they ask",
+        ),
+        ("wish_reading_in_doubt", "and any wish in doubt"),
         (
             "wish_reading_words_of_strength",
             "Words saying how much a wish matters set the strength of the wish they speak of",
@@ -101,37 +113,83 @@ RULES: dict[str, list[tuple[str, str]]] = {
         ),
         ("propose_shared_wish", "A wish held by several parties is each party's own"),
         (
-            "propose_start_from_the_closest",
-            "Start from the combination closest to the option approved",
+            "propose_first_option_has_its_own_section",
+            "the next section decides the first of them, and the rules here choose those after it",
         ),
         (
-            "propose_replace_only_where_spoken_against",
-            "Replace a pick only where a change, a wish or a rejection speaks against it",
+            "propose_closest_as_it_stands",
+            "it is the first option as it stands, unless something said speaks",
         ),
-        ("propose_limits_of_the_picks", "by their dates or by a limit, firm or soft"),
+        (
+            "propose_wishes_settled_by_the_count",
+            "show no broken wish, those wishes are settled there",
+        ),
+        (
+            "propose_wishes_planning_could_not_judge",
+            "speak against such a wish, since planning marks only what it could judge",
+        ),
+        (
+            "propose_broken_wish_still_shown",
+            "still shown, the count did not tell one wish from another, nor a stronger from a weaker",
+        ),
+        ("propose_words_not_read_by_code", "Code read no words, so check the picks against"),
+        (
+            "propose_look_once_after_a_replacement",
+            "Only after a replacement, look once at each flight or stay given up by code",
+        ),
+        (
+            "propose_first_option_without_the_closest",
+            "Where no such combination is shown, the first option is the option approved",
+        ),
+        ("propose_limits_of_the_picks", "by their dates or a limit, firm or soft"),
         (
             "propose_wish_broken_when_approved",
-            "count here only if what the parties said since raises them: a wish already broken by "
-            "the pick",
+            "speak against a pick only if the parties have raised them since: a wish already broken "
+            "by the pick approved",
         ),
         (
             "propose_limit_passed_when_approved",
-            "a soft limit marked in its budget's line as already passed by the option approved",
+            "a soft limit marked in its budget's line as already passed.",
         ),
-        ("propose_replace_one_pick", "Replace that pick alone"),
+        (
+            "propose_each_flight_on_its_own",
+            "Each stay, and each journey's flight with its connections, is kept or replaced on its",
+        ),
+        (
+            "propose_words_reach_only_what_they_name",
+            "Words against some speak against those alone, or all of a kind where they name it",
+        ),
+        (
+            "propose_replace_nothing_unasked",
+            "they did not object to it, so replacing it is a second change",
+        ),
+        (
+            "propose_replacement",
+            "It answers what was said, or the objection stands. Of those answering it and fitting "
+            "the other picks",
+        ),
+        (
+            "propose_replacement_keeping_the_other_flights",
+            "take first those keeping the item's other flights, then the closest",
+        ),
+        (
+            "propose_order_of_the_closest",
+            "the closest is found by this order, code's too, and by no other likeness",
+        ),
+        ("propose_closest_flights", "1. the most flights and stays kept on the same days and with"),
         (
             "propose_closest_on_other_days",
-            "only where the parties changed the dates or a number of rooms since the approval, come "
-            "the same flights or the same hotel on other days",
+            "2. only where the parties changed the dates or a number of rooms since the approval, "
+            "the most kept on other days",
         ),
-        ("propose_closest_terms", "Next come the same terms"),
         (
-            "propose_take_an_approved_pick_back",
-            "choose the closest to the pick approved that now fits together with the others",
+            "propose_closest_terms",
+            "3. the same terms, counted for an item only where every journey of it keeps",
         ),
+        ("propose_closest_total", "4. the lowest total."),
         (
             "propose_tell_what_was_kept",
-            "Say in its rationale what was kept, what was kept on other days",
+            "Say in its rationale which flights and stays were kept, which on other days",
         ),
         (
             "propose_reasons_of_rejections",
@@ -206,12 +264,12 @@ DESCRIBED: list[tuple[str, str, str]] = [
     (
         "changed_wish_stated_whole",
         ChangedWish.model_fields["wish"].description,
-        "The whole wish as it now stands, in the parties' own words",
+        "then the whole wish as it now stands, in the parties' own words",
     ),
     (
         "changed_wish_words_kept",
         ChangedWish.model_fields["wish"].description,
-        "Null keeps the words in force",
+        "Null, which keeps the words in force, unless what the wish asks has changed",
     ),
     (
         "option_rationale",

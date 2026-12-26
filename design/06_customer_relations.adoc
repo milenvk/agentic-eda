@@ -2449,11 +2449,11 @@ what was sent, where one sentence of the customer corrects it.
 * The Front Desk's evaluation judges a question by nothing being staged in the turn. Whether it asked for
   every unknown piece at once is a reading of its words, and no check reads them.
 * The tools' grouping reads no window. A flights item within the limit can still need more
-  searches of the airline than the Planner makes (more than 600, counted over its journeys
+  searches of the airline than the Planner's budget (600, counted over its journeys
   and their windows together: `01_system_overview.adoc`, LLM agents, the Planner agent).
-  Such an item is planned with no alternative, the customer is asked by the booking desk's question (the
-  cause `nothing found`, with the Planner's reason), and the answer is an ordinary change,
-  narrower dates or the flights bought in two groups.
+  Such an item is planned like any other, and its plan's note says how far the search went: a
+  ticket of several journeys on days far from the days asked for may be missing from it. Narrower
+  dates, or the flights bought in two groups, are an ordinary change.
 
 === Which Proposal a Reply Names
 

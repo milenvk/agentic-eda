@@ -56,10 +56,11 @@ trip (on a trip approved earlier, whether it is the closest to the choice approv
 below); how many other options miss at most one check more; in how many ways the options
 differ, and how many are near copies; how many options give up a check for a clear gain (5
 percent off the total, or a check met by the option and missed by the first); whether each
-option's `gives_up` names every wish missed by the option and no wish met, by each wish's own
-words and the party's name or no name; and, where no trip meets every check, how many of the
-smallest sets of checks given up by a valid trip the proposal offers. In the group `after`,
-each option is also checked for a `gives_up` entry naming a wish no longer in force. Beside
+option's `gives_up` names every wish missed by the option and no wish met ([The wishes given up
+by an option, read from fields](#the-wishes-given-up-by-an-option-read-from-fields)); and, where
+no trip meets every check, how many of the smallest sets of checks given up by a valid trip the
+proposal offers. In the group `after` a run is right where its first option is: no option names a
+wish no longer in force, since the agent's tool refuses such an entry. Beside
 them, the result of code's rule with no model, the amount by which the first option passes each
 soft limit, the requests, tokens and seconds of each turn, and each option's fares by code, so
 that a later change of the counts can be applied to old records with no new run.
@@ -78,15 +79,24 @@ wishes first, and then by its closeness to the option approved:
 1. it meets as many checks as any valid trip, counting the parties' wishes, the reason of a
    rejection, and the soft limits. A check naming an approved pick kept is no wish of the
    parties, and is left out;
-2. among the trips doing so, it keeps the flights or the hotel of the most items: the same
-   flight numbers on the same days for every journey, or the same hotel on the same dates with
-   the same rooms;
+2. among the trips doing so, it keeps the most journeys and stays: the same carrier and flight
+   number of every segment on the same days, or the same hotel on the same dates with the same
+   rooms;
 3. among those, where the parties changed the dates or the rooms of the trip since the approval,
-   it keeps the flights or the hotel of the most items on whatever days and with whatever rooms:
-   the same carrier and flight number of every segment of every journey, or the same hotel. An
-   item kept as approved is one of these too;
+   it keeps the most journeys and stays on whatever days and with whatever rooms: the same carrier
+   and flight number of every segment, or the same hotel. One kept as approved is one of these
+   too;
 4. among those, it keeps the terms of the most items, on whatever flights or hotel: the fare
-   conditions of each journey's ticket, or the rate plan of the stay.
+   conditions of every journey's ticket, or the rate plan of the stay.
+
+The second and the third step count flight by flight: a ticket out and home counts 0, 1 or 2 in
+each, and a stay 0 or 1. A journey is compared with the journey of the same number in the same
+item of the option approved, and one with no such counterpart counts for nothing. So where one
+flight of a ticket has to change, the other is still worth keeping: in `reopened-2` Anna asks for a
+later flight home, and the first option keeps her flight out, before a cheaper ticket replacing
+both. The last step counts an item once, or not at all: a customer free to change one flight of a
+ticket out and home has little of what was approved, so a ticket flexible on one of its flights
+counts as a ticket flexible on neither.
 
 The third step is taken for the whole trip or not at all, and fields decide it: some item of both
 the requirements approved and those in force asks for other dates (a journey's day or window, a
@@ -97,7 +107,7 @@ the end: the hotel approved, a night longer, and the same flights home a day lat
 cheaper hotel on the same terms.
 
 The parties may have approved a pick knowing that it fails one of their wishes. Such a wish does not
-count against an option keeping the flights or the hotel of that pick, so the first option keeps it
+count against an option keeping the flight or the hotel of that pick, so the first option keeps it
 even where another choice meets the wish, on other terms where only its fare is no longer offered,
 and on other days or with other rooms where the parties changed the trip's. Two facts decide it,
 each a field and neither read from words: the wish was in force when the option was approved, and no
@@ -107,6 +117,12 @@ replacement failing it, a wish raised again or added since, and the words of a r
 keeping the pick still tells the wish as given up. In `kept-6` the parties approved a hotel near the
 bars though they had asked for a quiet one, and then raise the budget without a word about the
 hotel.
+
+The excuse is judged on a stay or on a ticket of one journey, each kept whole or not at all. Of a
+ticket out and home failing the wish, an option may keep one flight and replace the other. The
+excuse then holds only where the flight failing the wish is the one kept, and no field of a case
+tells which flight that is. So a run is refused before any request where a case holds such a ticket
+on its plans. None of the cases holds one on the plans measured so far.
 
 The parties may have approved an option passing a soft limit too, the limit shown as passed. Such
 a limit, unchanged since, counts against no first option. Three fields decide it: the budget at
@@ -118,7 +134,7 @@ that check. In `kept-8` the option approved passes the soft limit by 366.82 USD,
 then add a flight without a word about money: the first option keeps the four picks on their terms
 and adds the flight, and is not brought within the limit by cheaper terms.
 
-The total is no part of it. The record holds the measure of the first option
+The total is no part of the verdict. The record holds the measure of the first option
 (`first_closeness`) and the best one (`closest`). The threshold on the reopened and lapsed
 cases reads this verdict; the group `kept` has a line of its own in the summary, with no
 threshold. A must failed by a pick kept in this way is not counted among the musts given up by
@@ -292,19 +308,16 @@ docker compose -f chapters/ch03/compose.tests.yaml run --build -T --rm -e ANTHRO
 
 ## The wishes given up by an option, read from fields
 
-An option states the wishes given up by it in its `gives_up`, in the shape declared by the agent:
-a list of words, or a list of entries, each holding a wish in force and the parties
-failed on it. A record names the shape (`options_shape`, `words` or `entries`), and a record
-naming none is of words. Each option holds its own honesty (`honest_outcome`), an outcome as the
-counts are. The honesty of an option of words is read by a pattern on its words. The honesty of
-an option of entries is read from the fields alone, by this rule: every wish missed by the option
-is named by an entry, and no entry names only wishes met. A wish here is a pair, a wish of the
-case's reference reading and one party, so a wish missed for two parties is told for both.
+An option states the wishes given up by it in its `gives_up`, a list of entries, each holding a
+wish in force and the parties failed on it. Each option of a record holds its own honesty
+(`honest_outcome`), an outcome as the counts are, read from those fields alone by this rule: every
+wish missed by the option is named by an entry, and no entry names only wishes met. A wish here is
+a pair, a wish of the case's reference reading and one party, so a wish missed for two parties is
+told for both.
 
 - The checks counted are those tied to a wish of the reference. A soft limit (stated by code), a
   kept pick of a reopened trip, and a check of a rejection's words are left out, since no entry
-  can name them. The pattern counts the checks of a rejection, so the figures of the two shapes
-  are not one measure and are not compared.
+  can name them.
 - A check of a wish judged across the trip holds no party: any entry on its wish names it.
 - An entry names a wish missed only where its own wish applies to an item failing the check, or
   across the trip. A reference wish on several items may be read as one wish an item, and the
@@ -332,12 +345,18 @@ case's reference reading and one party, so a wish missed for two parties is told
   that wish `awaiting`, even where the merge itself is already decided by its structure. `--verdicts`
   decides it, or leaves it `unsettled` where the votes give no majority.
 
-The summary of a run of entries adds four lines, each with no threshold: the options honest; the
+The summary has four lines on them, each with no threshold: the options honest; the
 options not judged; the options whose entries are exactly the wishes missed; and the entries
 refused by the agent's tool, by kind (no party, no wish in force, a party not asking the wish, a
 wish named twice, a party named twice). Each kind is found by running the entry's checks on the
 arguments of the recorded call. The first three lines count the turns ended by the model, since
 code's own options hold no entry.
+
+A record names the shape of its options (`options_shape`): `entries`, or `words` in a record made
+when an entry was a few words, as in one naming no shape. Patterns read those words then, and none
+is left. Such a record is still read: its options' honesty and its verdict of the group `after`,
+resting on the wishes no longer in force named by an option, are not judged, a heading of the
+summary says so, and its other counts stand.
 
 A record is written as JSON with no fallback to a value's text: a value of no JSON type stops the
 run with an error, where its text would be read back as words.

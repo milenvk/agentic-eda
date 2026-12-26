@@ -14,7 +14,7 @@ from pydantic import ValidationError
 from planner import prompts
 from planner.ranking import Ranking
 from planner.wishes import Translation
-from planner.prompts import ask, check_route, fallback
+from planner.prompts import ask, check_route, fallback, render
 
 VARIABLES = {
     "vocabulary": "day",
@@ -23,6 +23,8 @@ VARIABLES = {
     "fares": "",
     "schema": "",
     "wishes": "nonstop only",
+    "whole_search": True,
+    "part_search": False,
 }
 ANSWER = (
     '{"hard": [{"level": "offer", "journey": null, "field": "stops", "op": "==", '
@@ -45,9 +47,14 @@ RANK_VARIABLES = (
     "open",
     "cut",
     "count",
-    "listing",
+    "listed_by",
+    "own_order",
+    "compared",
     "lines",
+    "cut_short",
 )
+# The ranking's variables, every word empty, on a search made whole
+RANKING = {name: "" for name in RANK_VARIABLES} | {"whole_search": True, "part_search": False}
 
 
 def slots(name: str) -> set[str]:
@@ -60,7 +67,65 @@ def test_the_two_translations_hold_these_slots_and_no_other():
     common = {"vocabulary", "currency", "item", "schema", "wishes"}
     assert slots("translate_flights") == common | {"fares"}
     assert slots("translate_stays") == common | {"rate_plans"}
-    assert set(VARIABLES) == slots("translate_flights")  # the list rendered by these tests
+    # the list rendered by these tests, with the two booleans, each a mark's
+    assert set(VARIABLES) == slots("translate_flights") | {"whole_search", "part_search"}
+
+
+def written(monkeypatch, text: str) -> None:
+    """Stand a text in place of every prompt file."""
+    monkeypatch.setattr(prompts, "text", lambda name: text)
+
+
+def test_a_line_whose_variables_all_render_empty_is_left_out(monkeypatch):
+    written(monkeypatch, "Always.\nDropped: {a}\nKept: {a} and {b}\nThe count: {n}\n")
+
+    assert render("any", a="", b="here", n=0) == "Always.\nKept:  and here\nThe count: 0\n"
+
+
+def test_the_blank_lines_around_a_paragraph_left_out_become_one_and_a_value_is_kept_as_it_is(
+    monkeypatch,
+):
+    written(monkeypatch, "First.\n\nDropped: {a}\n\nLast:\n{b}\n")
+
+    assert render("any", a="", b="one\n\n\n{two}") == "First.\n\nLast:\none\n\n\n{two}\n"
+
+
+def test_a_marked_line_is_rendered_without_its_mark_only_where_its_boolean_is_true(monkeypatch):
+    written(monkeypatch, "First.\n\n[?whole] All of {n}.\n{part}\n\nLast.\n")
+
+    assert render("any", n=3, part="", whole=True) == "First.\n\nAll of 3.\n\nLast.\n"
+    assert render("any", n=3, part="Two.", whole=False) == "First.\n\nTwo.\n\nLast.\n"
+    assert render("any", n=3, part="", whole=False) == "First.\n\nLast.\n"
+
+
+def test_a_mark_naming_no_boolean_of_the_request_is_refused(monkeypatch):
+    written(monkeypatch, "[?whole] All of {n}.\n")
+
+    for whole in ({}, {"whole": "yes"}, {"whole": ""}, {"whole": None}):
+        with pytest.raises(ValueError, match="any marks a line by whole, which is no boolean"):
+            render("any", n=3, **whole)
+    written(monkeypatch, "[?whole All of {n}.\n")
+    with pytest.raises(ValueError, match="any opens a line with a mark not closed"):
+        render("any", n=3, whole=True)
+
+
+def test_a_boolean_may_mark_no_line_and_is_never_a_word_of_the_text(monkeypatch):
+    """A file chooses which of its lines depend on a fact, and may choose none."""
+    written(monkeypatch, "All of {n}.\n")
+    assert render("any", n=3, whole=False) == "All of 3.\n"
+    written(monkeypatch, "All of {whole}.\n")
+    with pytest.raises(ValueError, match="any writes whole as a word, and it is a boolean"):
+        render("any", whole=False)
+
+
+def test_a_variable_missing_from_the_caller_or_from_the_file_is_refused():
+    with pytest.raises(KeyError):
+        # a variable missing from the caller never renders empty
+        render("translate_flights", whole_search=True, part_search=False)
+    with pytest.raises(KeyError, match="wishes"):
+        render("translate_flights", **{k: v for k, v in VARIABLES.items() if k != "wishes"})
+    with pytest.raises(ValueError, match="written nowhere in translate_flights: rooms"):
+        render("translate_flights", **VARIABLES, rooms="")  # nor one the file lacks
 
 
 @pytest.fixture
@@ -122,7 +187,7 @@ async def test_a_call_carries_the_planners_own_settings_and_no_temperature_unles
 ):
     await ask("translate_flights", Translation, **VARIABLES)
     monkeypatch.setenv("LLM_TEMPERATURE", "0.2")
-    await ask("rank_flights", Ranking, **{name: "" for name in RANK_VARIABLES})
+    await ask("rank_flights", Ranking, **RANKING)
 
     first, second = calls
     assert first["model"] == "anthropic/claude-haiku-5-5"  # LLM_MODEL, with no PLANNER_MODEL set
@@ -137,7 +202,7 @@ async def test_a_call_carries_the_planners_own_settings_and_no_temperature_unles
 async def test_a_call_sends_a_reasoning_effort_only_when_one_is_set(calls, monkeypatch):
     await ask("translate_flights", Translation, **VARIABLES)
     monkeypatch.setenv("LLM_REASONING_EFFORT", "none")  # a local model on Ollama: no reasoning
-    await ask("rank_flights", Ranking, **{name: "" for name in RANK_VARIABLES})
+    await ask("rank_flights", Ranking, **RANKING)
 
     unset, set_ = calls
     assert "reasoning_effort" not in unset  # the model's own default
@@ -307,24 +372,40 @@ def prompt(name: str) -> str:
 
 @pytest.mark.parametrize("name", ["rank_flights", "rank_stays"])
 def test_neither_ranking_states_an_unconditional_preference_for_the_days_asked_for(name):
-    text = prompt(name)
+    stated = [part for part in prompt(name).split(". ") if "asked for are the better" in part]
 
-    assert (
-        "the days asked for are the better days." not in text
-        and "the dates asked for are the better dates." not in text
-    )
-    assert "\n{listing}\n" in text  # how the lines are listed, in a sentence filled by code
+    assert len(stated) == 1  # the one sentence preferring them, which holds its conditions
+    assert "unless the wishes speak for others or leave the" in stated[0]
+
+
+@pytest.mark.parametrize("name", ["rank_flights", "rank_stays"])
+def test_a_ranking_is_told_the_one_way_its_lines_are_listed(name):
+    """Of the file's lines on it, those whose variables hold a value are rendered: by day, or
+    in the parties' own order with the fields not to compare."""
+    lines = prompt(name).splitlines()
+    by_day = [line for line in lines if "{listed_by}" in line]
+    in_order = [line for line in lines if "{own_order}" in line or "{compared}" in line]
+    assert by_day and in_order and not set(by_day) & set(in_order)
+    others = {slot: "x" for slot in slots(name) - {"listed_by", "own_order", "compared"}}
+    others |= {"whole_search": True, "part_search": False}
+    day = {"listed_by": "day", "own_order": "", "compared": ""}
+    order = {"listed_by": "", "own_order": "by total, lower first", "compared": "total"}
+
+    def told(values: dict, written: list[str]) -> list[bool]:
+        """Whether each line is in the request, by its words before its first variable."""
+        rendered = render(name, **others, **values)
+        return [line.split("{")[0] in rendered for line in written]
+
+    assert all(told(day, by_day)) and not any(told(day, in_order))
+    assert all(told(order, in_order)) and not any(told(order, by_day))
 
 
 @pytest.mark.parametrize("name", ["rank_flights", "rank_stays"])
 def test_neither_ranking_asks_for_copied_text(name):
     text = prompt(name)
 
-    assert (
-        "written exactly as listed" not in text
-        and "fares exactly as listed" not in text
-        and "rate plans exactly as listed" not in text
-    )
+    assert "led by its own code, which is the one to name" in text
+    assert "exactly as listed" not in text
 
 
 def test_no_prompt_names_a_constant_of_the_one_trip_measured_first():

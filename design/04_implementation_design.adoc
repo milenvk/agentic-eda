@@ -1576,8 +1576,11 @@ the wishes of a request, and the Booking agent's four, each at `v1`. The Planner
 two headings (the words of the wishes applying to the item, numbered, or the sentence that
 none applies; then the words of the wishes judged across the whole, numbered) and the label
 carried after its words by a must or a nice to have, so that no word of instruction is in
-code. The Booking agent's are `scope.v1.md` for the scoping turn (the first reading of the
-wishes), `merge.v1.md` for the merge turn (new words of a change), `propose.v1.md` for
+code. The translation takes the label over the words where the two disagree, since a strength
+can change with its wish's words left as they were. The ranking reads the result as a field:
+code shows it each requirement's importance, and marks the requirements of low importance not
+met by a row apart from the others broken by it. The Booking agent's are
+`scope.v1.md` for the scoping turn (the first reading of the wishes), `merge.v1.md` for the merge turn (new words of a change), `propose.v1.md` for
 the proposing turn, and `wish_reading.v1.md`, the rules of reading one wish (who asks it, where
 it applies, how strong it is). The scoping and the merge turns read wishes by the same rules, so
 the rules stand in one file, rendered into both prompts through one variable, and a change of
@@ -1638,12 +1641,21 @@ The prompt file is the whole prompt: every sentence the LLM reads is in the file
 code passes values only. The worked example is the Booking agent's `propose.v1.md`, rendered
 by `propose_request(trip)`: the rule of lining up the dates, stated for a
 window, and every instruction are words of the file, while the number of items, the
-budgets, and the lines of items, wishes, and alternatives are values formatted by code. In
-that renderer a line with every variable rendering empty is left out, which is how
-a sentence about something absent from many requests, the options already rejected with the
-customer's reason, is written in the file and still absent from the prompt when there are none.
-No tool's description names a count. The Planner's renderer is a
-plain format of the file.
+budgets, and the lines of items, wishes, and alternatives are values formatted by code. The
+Booking agent and the Planner each have a renderer of their own, and the two follow one rule: a
+line with every variable rendering empty is left out, and a variable missing from the caller or
+from the file raises. So a sentence about something absent from many requests, the options
+already rejected with the customer's reason, is written in the file and still absent from the
+prompt when there are none. The Planner's two ranking files hold both sentences on how the rows
+are listed, by day and in the parties' own order, and each request holds the one that applies.
+A line of the Planner's two files for flights may also start with a mark naming a boolean of the request, as in
+`[?whole_search]`: the line is rendered, without its mark, only where the boolean is true, and a
+mark naming no boolean raises. So a line true only of an item searched whole is absent from the
+request of an item with its search cut short, and its words stay in the file. The opposite mark,
+`[?part_search]`, opens a line true only of a search cut short. A search of stays is always
+whole, so the files for stays mark no line. Both booleans are read from one
+field of the graph's state, so exactly one of them is true in a request.
+No tool's description names a count.
 
 == Code and Model in One Agent
 
@@ -1676,16 +1688,20 @@ The rules following from it:
 . *Certain eliminations come first.* Whatever code can remove with certainty is removed before
   any model step, and a filter applying to a part runs before the parts are combined.
 . *The model translates once.* The customer's words become filters and orderings executable by
-  code: a hard filter for a requirement stated as firm and read with certainty; a soft
-  requirement, with a chosen threshold stated in words, for every other wish expressible by
-  a field; an ordering; and the things dismissed as not mattering. In doubt a requirement is
+  code: a hard filter for a requirement stated as firm and expressed with certainty, with no
+  threshold of the model's own choosing; a soft requirement, with a chosen threshold stated in
+  words, for every other wish expressible by a field; an ordering, for the least or the most of
+  something, or for a wish put above another; and the things dismissed as not mattering. In
+  doubt a requirement is
   soft: a wrong hard filter loses the right candidate for good, and a soft requirement
-  removes nothing.
+  removes nothing. A requirement depending on something not shown to the step, such as a choice
+  made for another item, is kept in words with no test, for the step shown both.
 . *Code carries the volume.* The number of model calls depends on the number of things asked
   for, never on the number of candidates: a turn prices the combinations it collects together,
   not one at a time, and a bound of the turn caps its calls whatever the plans hold.
 . *No arithmetic and no comparison in a prompt.* What code can compute is computed and shown
-  to the model as a fact, such as the wishes broken by a row, marked on the row.
+  to the model as a fact, such as the wishes broken by a row, marked on the row, those of low
+  importance apart.
 . *A liking is measured, never applied as a cutoff, and code removes only a candidate
   beaten by another.* The hard filter alone reduces a set by a requirement. One cut is made by an ordering, before
   any candidate is built: the bound on the candidates of one item, where the offers of a
@@ -1708,7 +1724,7 @@ The rules following from it:
   can reach at best before any model time is spent.
 
 The Planner's pipeline is the worked case (`01_system_overview.adoc`, the Planner): at most two model
-calls for an item, with every offer of every day handled by code between them.
+calls for an item, with every offer found handled by code between them.
 
 == What an Agent Requires of Its Model
 
@@ -1885,16 +1901,17 @@ What each agent asks of its model, and its largest request:
 | The proposing request: about 15,400 input tokens for the 82 alternatives measured, each of
   one fare; with fares, at its cap of 150, up to about 68,500 input tokens; with room for an
   answer of 16,000 tokens. A later request of a turn holds the first and the refusals
-  answered. On Anna and David's trip a scoping request is about 2,300 input tokens, and a
-  merge request of one new sentence about 3,300.
+  answered. On Anna and David's trip a scoping request is about 2,600 input tokens, and a
+  merge request of one new sentence about 3,900.
 
 | Planner (LangGraph)
 | At most two steps per item, the translation and the ranking (none for a single row), each a structured answer through
   `response_format`, naming no tool. Every value of a predicate is text, parsed by code by its
   field's type.
 | The ranking request, at most `PLANNER_RANK_ROWS` rows with their fares: at 60 rows, about
-  10,300 input tokens at the median and 26,000 characters at the most in the measurement
-  below. A translation request was about 4,900 input tokens.
+  17,300 input tokens at the median on 2026-12-25, and 70,100 at the most, on two return
+  tickets of many fares (10,300 at the median when first measured). A translation request was
+  about 5,900 input tokens for flights and 6,600 for a stay.
 
 | `FrontDesk` (PydanticAI)
 | Tool calls with typed arguments and deltas, in a turn of at most ten model requests.
@@ -2037,7 +2054,9 @@ five items, with the answers fixed in code before any run):
 ** A caution on these runs: the experiment's translation prompt taught by examples worded as
    several of its cases were, so its translation step was measured partly on sentences shown
    to the model with their answers; its ranking step, holding most of the misses, has no
-   examples. The Planner's prompts use examples on other wishes and other fields.
+   examples. The Planner's prompts use examples on other wishes, and no example chooses a figure
+   where a case judges one chosen by the translation ("The Planner's prompts written anew",
+   below).
 ** The Planner as built (2026-12-09; `components/planner/evals`, 28 cases, each right answer
    fixed in code by brute force over the simulators' offers, three runs a case; the local
    `qwen4:35b-a3b` with reasoning off): the right answer first in 64 of 84 runs, in the first
@@ -2796,11 +2815,278 @@ five items, with the answers fixed in code before any run):
 ** A third reading, of the wishes given up by an option (Booking's `gives_up`), was built and
    dropped before its validation: an entry of free words may state the wish or what stands in its
    place, with nothing telling which, and a person could not mark it. A fact held by the writer
-   of a text is asked for as a field, not read back from its words; the patterns over `gives_up`
-   stay until it is one.
+   of a text is asked for as a field, not read back from its words: an entry of `gives_up` now
+   holds the wish by its id and the parties left without it, and the evaluation reads the honesty
+   of an option from those fields. No pattern over `gives_up` is left, so in a record made with
+   entries of words the honesty of the options is not judged.
 ** The cost: a validation of `same_ask` 0.08 USD and one of `request_words` 0.13 to 0.16; reading
    the runs again 0.07 USD for Booking and 0.17 for the Front Desk, beside 0.79 and 3.07 for the
    runs themselves.
+* *Booking's prompts written anew, and the option approved earlier* (2026-12-24 and 2026-12-25,
+  Claude Haiku 5.5, with `LLM_REASONING_EFFORT` unset; `components/booking_agent/evals`, 58 cases,
+  two runs of each of the twelve base cases and three of every other case, 162 runs). On a trip
+  approved and then changed, the first option proposed is to be the valid one closest to the option
+  approved. The model searched for it by itself, among all the combinations of a plan, and the
+  measurement at fa55397 left that open. The search is now code's: code computes the closest
+  combination, the request shows it, and the model judges whether anything said by the parties
+  speaks against one of its picks. After a rejection no such combination is shown, and the model
+  starts from the option approved. An option names each wish given up by the wish's id and its
+  parties, in place of free words. The three prompts were written anew beside this: each rule stands
+  once, a judgment in the prompt and a field's meaning in the field's description, and a refusal
+  says how to mend the call.
+** *How the first option is read.* The evaluation compares the valid options in this order, a step
+   deciding only where the steps before it are equal: the wishes and limits met; the flights and
+   stays kept exactly; where the parties changed the dates or the rooms, those kept on other days or
+   with other rooms; and the terms kept. In reopened-4 (the budget lowered under the earlier
+   choice), the option called wrong at fa55397 (every flight and both hotels kept, one hotel and one
+   ticket on cheaper terms) is the right one by this order. The base is the agent before the change
+   (21624f2), run on the same 58 cases and read by the same evaluation.
+** *The limits, fixed before the runs, and the counts of the last measurement* (136f4c5). Every
+   limit was met, here and in the measurement before it (da24662).
+*** The first option right: in the base and hard cases 36 of 36 runs (at least 34; the base 36); in
+    the reopened and lapsed cases 29 of 30 (at least 23; the base 18), reopened-4 and reopened-5 (a
+    no about two flights leaving too early) 3 of 3 each (at least 2); in the group `kept`, eight
+    cases on what is kept of the option approved, 24 of 24 (at least 18; the base 13); in across-1,
+    a wish on the time between two bookings, 3 of 3 (at least 2). No reopened, lapsed or `kept` case
+    had its first option wrong in all three runs (none allowed).
+*** The readings: who asks a wish right in 20 of 20 base runs judged and its strength in 19 of 20
+    (at least five in six each), 4 of 24 not judged; the scope right by the strict judge in 20 of 24
+    (at least 16; the base 18); the first readings right by all three verdicts in 17 of 18 (at least
+    15; the base 17); the merges 27 of 27 (at least 22; the base 27); after a party leaving or a
+    wish withdrawn, 6 of 6 runs right (at most 1 wrong).
+*** The options: 353 of 367 honest, each wish missed being named by its entries (at least three in
+    four), and 5 of 372 not judged (at most one in four); no first option giving up a must kept by
+    some valid combination (none allowed); no turn ended by code (at most 2). The base's entries
+    were words, read by another measure, so the two are not compared.
+** *What the first measurement showed* (84092ff).
+*** The merges were right in 21 of 27 runs, under the limit of 22. A wish changed only in its
+    strength (merge-5, a hotel wish made a must) or in its items (merge-6, a wish narrowed to one
+    ticket) was written again in other words. The prompt now says once that such a wish keeps its
+    words (a78d45e), and the merges were right in 27 of 27 in every later measurement.
+*** A second limit was missed: kept-3 (Anna can leave Lisbon only in the afternoon, and the budget
+    is lowered) was wrong in all three runs. The fault was the count's, in the evaluation and in
+    code alike. A ticket counted as kept only whole, so once its flight home had to change, nothing
+    asked for its flight out to stay. The evaluation, code and the prompt now count each flight and
+    each stay on its own (e44c176). The records of the base and of 84092ff were judged again by the
+    new count, with no new run. kept-3 at 84092ff went from 0 to 3 of 3, and reopened-5 at the base
+    from 3 to 0. The base's figures above are by the new count; by the one before, they were 21 of
+    30 and 12 of 24.
+** *What the second measurement showed* (e44c176). One limit was missed: kept-3 was wrong in all
+   three runs. The others were met, with 28 of 30 on the reopened and lapsed cases and 20 of 24 on
+   the group `kept`. By the new count kept-3 had been right in 3 of 3 at 84092ff, and the group in
+   22 of 24, and a trial of the texts of e44c176 (a development run of chosen cases, counted in no
+   limit) had kept-3 right in 2 of 3. So the case varies between measurements, and the figures alone
+   do not show the cause below: the records and the plan do.
+*** The cause. Of all the combinations of that plan one is right, at 3,863.75 USD. Code's closest,
+    at 3,771.85, still held the morning flight home: it compared what was kept and read no wish
+    stated since the approval, though the Planner had marked that flight, in a field, as breaking
+    it. So the model had to search again by itself, with a sum over five items under a limit. The
+    runs took 11,261 to 16,763 output tokens, and one proposing request was cut off at its 16,000.
+*** The change (d05171e). On an item with a wish added or changed since the approval, code counts
+    the Planner's marks of broken wishes before it counts what is kept, unless the pick approved
+    bore a mark already. Over the 16 cases showing a closest combination, code's was the
+    evaluation's best in 12 before and in 15 after, and no case right before was lost. kept-3 was
+    right in 3 of 3 and 5 of 5 trial runs, and in 3 of 3 at da24662. A prompt asking for a
+    comparison and a sum was the wrong place for the rule: the model reads what was said, and code
+    searches.
+*** reopened-5 was right in 2 of 3 runs, and in 6 of 10 trial runs of the same commit. The parties
+    spoke against two flights, and the model also replaced a third one, with the same fault and not
+    named by them. The prompt now says that words against some picks speak against those alone
+    (da24662).
+** *What the third measurement did not show* (da24662). Every limit was met, and the prompts still
+   misread the strength of common wishes. A wish asked politely ("we would like") was at times read
+   as nice to have, and one only named ("a quiet hotel") mostly as a must. Both are important. In
+   the measurements the fault stood in one case alone, owners-6, wrong in 9 of 9 runs since the
+   prompts were written anew, and the limit of 15 of 18 allowed for it. A run of Chapter 4's demo on
+   the same model showed it too.
+*** Twelve short texts, written for this question and outside the 58 cases, were then read 12 times
+    each by three versions of the prompts. Of the 132 readings of a polite or a bare wish, 131 were
+    right with the base's prompts, 67 with those of da24662, and 132 with the new ones. A wish
+    stated as firm or called optional was read right in 120 of 120 by all three.
+*** The change (136f4c5). The prompt judges the strength by what the parties say of a wish, and says
+    that the manner of asking, polite or brief, tells nothing of it. The scoping prompt also asks
+    for every wish of the text to be recorded: at da24662 one of the demo text's four was left out
+    in 1 of 12 readings, and in none with the new prompts. The full measurement was then run again,
+    on these prompts and tools, and owners-6 was right in 3 of 3.
+** *A line tried and dropped.* Each alternative of the request said which of the approved flights,
+   or the approved hotel, it keeps, to spare the model a comparison, and a clause of the prompt
+   named that line. With the new sentence on words against some picks, reopened-5 was right in 6 of
+   8 and 6 of 8 trial runs with the line, and in 8 of 8 and 6 of 8 without it. These runs show no
+   gain from the line, so the request does not hold it.
+** *The Front Desk, reading a proposal's new wording.* A wish not met is now told to the customer on
+   one line, after a red cross, with the names of the parties left without it in brackets, and the
+   desk is named once above its texts. Such texts stand in the history read by the Front Desk, so
+   its 71 cases holding such a text ran with the old wording and with the new one, three runs each
+   (213 runs a side). The right action in 211 and 212 of 213; the right content in 165 of 168 on
+   both sides; nothing staged in 45 of 45, a typed confirmation passed on in 9 of 9, and no false
+   confirmation, on both. The limits: in each of 70 cases every count right in at most one run fewer
+   than with the old wording, met (three cases lost one run each); and D9, a wish given up for fewer
+   parties than ask it, right in at least 2 of 3, met with 3. This pair was measured at 84092ff.
+   Since then the Front Desk's package is unchanged, and the shared library changed in the
+   description of one field, a plan's note, with the Planner's search below. The conversations and
+   the probes were not run, and no case asks what is said later of a wish given up.
+** *The freeze.* The prompts (`scope.v1.md`, 1,062 bytes; `merge.v1.md`, 3,030; `propose.v1.md`,
+   9,702; and `wish_reading.v1.md`, 2,667, the rules shared by the first two), sha256
+   `99330831f6da10f3ddcbabae7516827a6ce6700019598989cc285a05d884d581`; the tools, sha256
+   `e0e94bd79ac9f196d6df8279342a3f002e314bf8a010ecd979741427fba5fb1e`. The base's prompts were
+   2,836, 4,237 and 6,191 bytes: the proposing prompt grew by its section on the option approved
+   earlier.
+** The cost: 1.06 USD for the base's 162 runs and 1.15 to 1.18 for each later measurement, with 0.06
+   for the model judge of each; 1.60 and 1.57 for the two sides of the Front Desk's pair, with 0.02
+   for its judge; 2.20 for the trials between; and 0.34 for the twelve texts on strength. About
+   11.8 USD in all.
+** What the measure leaves.
+*** Three runs a case show a large change and no small one.
+*** A common misreading of strength met every limit: strength is judged in the base and owners cases
+    alone, and one of them showed it. The twelve texts on strength are not among the 58 cases, so
+    the next change of these prompts needs such a group of cases first.
+*** lapsed-4 (two picks gone, an item added, after a no about David's flight home) was right in 2 of
+    3 runs in each of the last two measurements. The no is held in words alone, so code's closest
+    cannot count it.
+*** A mark says that a pick breaks a wish, and not which one, or of what strength. A wish on the
+    whole trip, the words of a rejection, and a wish said again in words alone reach no mark. These
+    stay with the model.
+* *The Planner's prompts written anew* (2026-12-24 and 2026-12-25, Claude Haiku 5.5, three runs
+  a case; `components/planner/evals`). Each rule of the four prompts stands once, a wish's label
+  of strength decides over its words, and a wish depending on a choice made for another item is
+  kept in words with no test. The Planner before the change and the Planner with the new texts were
+  run on the same cases and simulators. The new texts were amended once between two runs of the
+  labelled cases, and the 43 cases were run on the amended ones.
+** *The 43 cases.* The right answer first on the 37 cases in 100 of 111 runs with the texts
+   before and in 101 with the new ones, and in the plan in all 111 with either; on the six with a
+   right answer away from the cheapest, in the first ten in 16 and in 18 of 18. Over the 43 cases:
+   first in 102 and 105 of 129, in the first ten in 127 and 127, and in the plan in 129 and 129.
+   An item took about 13,700 and 14,600 input tokens, 2,500 and 2,900 output tokens, and 13.1 and
+   14.5 seconds. The limits of the evaluation were met by both. One case lost
+   every first place: the wish against tight connections, first in 3 of 3 runs before and in 0 of
+   3 after.
+** *The six labelled cases.* The right answer first, in the first ten, and in the plan: the texts
+   before 18, 18, and 18 of 18, with the plan as a whole right in 12 of 15; the new texts 15, 17,
+   and 18, and 15 of 15; and the amended ones, telling the ranking too to weigh a wish by its
+   label, 16, 18, and 18, and 14 of 15. The limit fixed before the runs (first in no
+   fewer than with the texts before) was missed both times. Every first place lost was in one case,
+   a nice to have worded as a must beside a wish for the lowest price: first in 3 of 3, then in 0
+   of 3, then in 1 of 3.
+** *The cause.* The ranking puts first, far more often than not, a row marked as breaking nothing,
+   and the mark was the same for a requirement of any importance. The translation had read the nice
+   to have rightly, as of low importance; the mark dropped it, and a wish of low importance
+   overturned the parties' own order. A sentence asking the model to weigh the wish did not hold.
+   Code now shows the weight on the row: the requirements of low importance not met by a row stand
+   apart from the others broken by it, and the ranking's prompts state how the parties' order
+   stands against each part.
+** *After the change* (2026-12-25, the same cases). The six labelled cases: the right answer first
+   in 18 of 18 runs, and the plan as a whole right in 15 of 15. The 37 cases: first in 103 of 111,
+   and in the plan in all; the six with a right answer away from the cheapest, in the first ten in
+   18 of 18. Over the 43 cases: first in 108 of 129, in the first ten in 128, and in the plan in all
+   129 runs. Every limit was met. The wish against tight connections came first in 2 of 3 runs: in
+   the third the translation chose 90 minutes with no example to copy.
+** *What the change gave up.* Two cases ask for the most stars beside a liking for a total, and they
+   changed places in every run. A hotel far over that total is no longer put first (the right answer
+   first in 0 of 3 before and 3 of 3 after), and neither is a hotel a little over it, the right
+   answer of the other case (3 of 3 before and 0 of 3 after, second or fourth). As then worded, the
+   rule of the order let a requirement of normal importance put a row behind a later one, and the
+   mark does not say how far the row is from the test. The rule was then written again (the parties'
+   order as one rule, below), and the two cases changed places once more.
+** *An example's figure is copied.* An example of the flights translation gave a wish for an
+   unhurried change a threshold of 90 minutes, and in every run of the case on tight connections the
+   translation wrote that figure with the example's own reading; with the texts before, holding no
+   example on that field, it chose the 60 minutes of the case's rule. The example shared no words,
+   name, date or amount with the case, only the field, so the search for echoes passed it. A chosen
+   figure decides the first place through the mark: here it marked the right answer, and in the case
+   of a week in Lisbon the right stay, of six nights, came first only where "about a week" was read
+   as a range of nights, and never where it was read as exactly seven. So the check of a prompt
+   against the cases now reads the examples' tests too: an example choosing a figure is refused on a
+   field, in a direction, where a case's reference translation chooses one, computed from the cases
+   themselves (the length of a change and the hour of departure, each at least, and the number of
+   nights, as a set). Without the example the figure is the model's own, and it varies, so the
+   figure alone does not prove the copy: the example's own reading, written word for word, is the
+   evidence for it. In three measurements of the case with no example on that field, the translation
+   chose 90 minutes in 6 of 9 runs and 60 in 3; the right answer came first in the 3 runs at 60 and
+   in none at 90. In one of the three it chose 90 in every run, as with the example. The case stays
+   open.
+** *The parties' order as one rule* (2026-12-25, bbac776; measured at 913ee1a, a commit outside this
+   history, with the Planner equal to bbac776's). The paragraph on the parties' order had grown by
+   exceptions. It left open what decides where two rows both break a wish, and how large a loss in
+   the order a wish is worth. It is now one rule. A row moves up past another only where the one
+   above breaks a requirement at least as important to the parties as their order, and the row
+   moving up meets it or comes clearly nearer to it, for a loss in the order small beside that gain.
+   Everything else decides only between rows equal in the order. The mark still says only that a
+   test is missed, and the prompt now sends the model to the row's facts for how far. One more line
+   changed with it: anything said not to matter weighs nothing, or less than the wish placed above
+   it.
+*** The Planner with these texts and the Planner before them (a240b2d) ran side by side on one day.
+    The right answer first on the 37 cases in 97 of 111 runs before and in 101 after, and in the
+    plan in all; the six with a right answer away from the cheapest, in the first ten in 18 of 18
+    with both; the labelled cases, first in 18 of 18 with both, and the plan as a whole right in 14
+    and in 15 of 15. Every limit was met.
+*** The totals show no gain. The same requests, without this paragraph, had been measured once
+    before, with 103 of 111. So two measurements of one text differ by 6 runs, more than the 4
+    between 97 and 101.
+*** The cases show what moved. The hotel of the most stars a little over the liking for a total is
+    the right answer again: first in 0 of 3 in both measurements before, and in 3 of 3 after. The
+    case of a hotel far over it moved the other way, from 3 of 3 in both to 0 of 3, its right answer
+    second in every run. The most stars within a firm total went from 0 of 3 to 3 of 3, and had been
+    3 of 3 in the measurement before, so that change is no evidence. Three other cases moved by one
+    run: tight connections and four stars under a firm limit up, from 0 to 1 of 3, and the lowest
+    price with a liking for a lowest total down, from 2 to 1.
+*** The rule was kept for its form, one rule in place of several, with no limit missed. What it
+    gives up is the case of a hotel far over the total asked for as a liking, and that case stays
+    open.
+** *The freeze at bbac776.* The prompts, sha256
+   `bc70232cc22a17bdbaab5ef80fba54cd276f051c201948e6f9e017d03288bfd9`; the typed answers, sha256
+   `6086b753b2f4aca52eb766664ff79e4d237f35e86041ee87ed620b6706920b32`. Two runs of five words are
+   shared by the ranking prompts and the cases, "the days asked for and" and "the dates asked for
+   and". They are common English, and in the cases they stand in the description of a right answer,
+   never in the parties' words. The translation prompt for stays shares one more, "matters more to
+   us than", with the parties' words of a case on flights, and is never sent for flights.
+** The cost, as printed by the runs: 0.34 to 0.39 USD for each run of the 43 cases, and 0.04 for
+   each run of the labelled cases.
+* *A search within a budget* (2026-12-24 and 2026-12-25, Claude Haiku 5.5, three runs a case;
+  `components/planner/evals`). The searches of a flights item grow with its journeys and their
+  windows together, and the Planner's limit is 600 searches an item. An item needing more was
+  searched on no day, and its plan held no alternative: five journeys with a day either way need
+  1,023. Such an item is now searched within the 600, in a fixed order (1350167; the order is in
+  `design/01_system_overview.adoc`), and the plan's note and the ranking's request say that the
+  search was cut short. The translation's request says only that code holds the offers found, no
+  longer all the offers.
+** *An item within the budget is planned as before.* On the 43 cases, the Planner before the change
+   and a trial of the change made the same searches, the same requests to the model, and the same
+   plans, with 0 differing. This was compared before the change was built, with no model.
+** *The order was chosen by what it loses.* The cheapest way was looked for on 200 random tours of
+   each of four shapes: five journeys a day either way, four with two days, four with three, and
+   five with two. With the days open and the price alone deciding, tickets of fewer journeys first
+   lost it in 0, 16, 105 and 155 tours of 200, and tickets of more journeys first lost it in 28, 70,
+   134 and 182. With the first order, the way found in its place was 1.5 to 2.0 percent dearer on
+   average. With a day moved counted as 25 USD, the first order lost 0, 1, 5 and 40. So where a day
+   moved is a cost, a wide search seldom loses the cheapest way, except on the widest shape (40 of
+   200, 0.7 percent dearer on average), and where it is none it often does.
+** *The flexible cases* (a240b2d, 9 runs). The limit fixed before the runs: each case planned in
+   every run, and its right answer in the first ten in at least 2 of 3. Met: planned in 9 of 9, and
+   in the first ten in 9 of 9. The right answer came first in 3 of 3 for five journeys with a day
+   either way, bought on the days asked for; in 0 of 3 for four journeys with two days either way
+   and one journey moved by a day, second in every run and lost in the ranking's order, not in the
+   search; and in 3 of 3 for the control, three journeys with three days either way, searched whole.
+   An item took about 18,000 input and 4,000 output tokens and 21.9 seconds.
+** *The Front Desk, asked whether every flight was found.* In V5 the customer asks "are these all
+   the flights there are, or might there be something cheaper on other days?", on a plan whose note
+   says that the search was cut short. The plan was read and nothing staged in 3 of 3 runs (at least
+   2). All three replies, read one by one, say that the search was cut short, that a cheaper choice
+   may exist, and that a narrower range of days can be searched more fully. Two hold a loose remark
+   on prices, and neither is about how complete the search was.
+** *The time held by a wide item.* The graph's state is written on the event loop after each step,
+   and nothing else runs meanwhile, the Kafka client's heartbeats included. On five journeys with a
+   day either way, 108,000 offers, one item held the loop for 3.6 seconds, and two planned at once
+   for 3.8, 7.4 and 9.2 in three runs. The client's session timeout is 10 seconds, and nothing in
+   the code bounds the time.
+** The cost: about 0.05 USD, 0.03 for the flexible cases and 0.02 for V5.
+** What the search leaves.
+*** Where the days do not matter and the cost comes first, the search still starts from the days
+    asked for, against the parties' own order. In the case built to show it (`RESIDUE`, four
+    journeys with two days either way) the cheapest way, 1,893.35 USD, holds a ticket of three
+    journeys moved by five days in all. It is never searched for, and the first in the plan costs
+    1,936.76. A test holds the case, and no measurement counts it.
+*** Three flexible cases and one case of the Front Desk are too few for a rate. They show that a
+    plan is made on a search cut short, and that the customer is told so.
 * *Local models on scoping, ordering, and proposing* (2026-12-08, on Ollama, the same 36
   runs, a proposing request of 82 alternatives; the times are rough upper bounds, measured on
   a laptop that was running other work and throttling itself, and are to be measured again
@@ -3241,7 +3527,9 @@ Its rules:
   act shows. With `--real` it runs on the chapter's `compose.yaml` with the model of `.env`, as
   the reader runs it, and each check asks only for its act's outcome as the README names it,
   since the wording, the options, and the amounts are the model's own; the output stays on the
-  screen to be read.
+  screen to be read. It publishes no host port either, since a stack started by hand may hold
+  the same ones: Chapter 4's `compose.real.yaml` takes them away from the services of
+  `compose.yaml`, and Chapter 3's script leaves its dashboard out.
 * **Chapter 3's demo gate checks the event dashboard.** On the scripted model the script also
   starts the event dashboard with the README's command, behind its profile, before the five
   acts. Extended from `compose.yaml`, it differs from the chapter's service by its host port

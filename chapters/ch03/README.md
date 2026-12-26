@@ -451,7 +451,9 @@ Chapter 11 weighs cost and time against each other.
 - **The earlier choice is kept by the model, not by code.** On a trip reopened after an
   approval, the request names the earlier picks and the prompt asks for them. Code computes the
   valid combination closest to them and shows it, but not after a rejection of the requirements
-  in force: code reads no word of the customer, so it cannot tell which picks were refused.
+  in force: code reads no word of the customer, so it cannot tell which picks were refused. For a
+  wish added or changed since the approval, code counts the Planner's marks of the wishes broken on
+  its items. A mark names no wish, so where one is left on the fare chosen, the model decides.
   Nothing refuses a proposal leaving an earlier pick out.
 - **A rejection's reason does not reach the Planner.** It is shown to every later proposing
   turn of the trip. A reason meant as a lasting wish is sent as new words in a change, and the
@@ -473,12 +475,14 @@ Chapter 11 weighs cost and time against each other.
   checked against each other.
 - **How combinations are computed and cut.** Code finds whether any combination is valid, the
   cheapest, the cheapest on the dates asked for, the fastest, the one of best-value fares, and,
-  on a reopened trip, the closest to the option approved (the same flights or the same hotel
-  first; then, where the dates or the rooms asked for changed since the approval, the same on
-  other days or with other rooms; then the same terms), exactly, by pruning. A soft limit passed
-  by the option approved and unchanged since is no reason to replace its picks. Past a limit of
-  work, code cuts the alternatives by equal share, and "no combination is valid" then holds of
-  those examined.
+  on a reopened trip, the closest to the option approved (on the items with a wish stated since
+  the approval, the fewest wishes broken, as marked by the Planner, unless the pick approved was
+  marked already; then the most flights and hotels kept, the flights of a ticket counted journey
+  by journey; then, where the dates or the rooms asked for changed since the approval, the most
+  kept on other days or with other rooms; then the most items on the same terms), exactly, by
+  pruning. A soft limit passed by the option approved and unchanged since is no reason to
+  replace its picks. Past a limit of work, code cuts the alternatives by equal share, and "no
+  combination is valid" then holds of those examined.
 - **The cap of the proposing request.** `BOOKING_PROPOSING_CAP` bounds the alternatives shown,
   and the request says, item by item, how many were cut.
 - **Planning again for expired offers.** An offer lapses after 30 minutes. A plan whose offers

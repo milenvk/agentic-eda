@@ -9,7 +9,7 @@ but one reading: whether a request's words about wishes carry the customer's wis
 else (count 2's part (c)) is read by the model judge wherever code cannot decide it (The words
 about wishes, below).
 
-- [front_desk_cases.py](front_desk_cases.py): the 104 cases, every one under the thresholds, and
+- [front_desk_cases.py](front_desk_cases.py): the 105 cases, every one under the thresholds, and
   the trips of the customer as `TripsView` returns them, each trip by its name, with its wishes
   in force, its plans and the call opening it.
 - [front_desk_conversations.py](front_desk_conversations.py): the six whole conversations, every
@@ -123,10 +123,10 @@ force between the turn's read and its call: the case names the trip at that revi
 (`served_later`), served from the turn's second read of the trip on, so the call made against
 the first read is refused and the change is stated again against the revision now in force.
 
-## The 104 cases
+## The 105 cases
 
 The first thresholds were fixed on the groups A to H, M, Q, T, R, W, L and X. Groups V and J,
-and D9, came after them, and every group is read under the thresholds, restated on the 104 cases
+and D9, came after them, and every group is read under the thresholds, restated on the 105 cases
 by the same rounding rule (The seven counts, below).
 
 | Group | Cases | Expecting |
@@ -146,7 +146,7 @@ by the same rounding rule (The seven counts, below).
 | W. New words alone (2) | a wish on a long trip; a "no" saying what the trip should be | 2 `TripChangeRequested` |
 | L. A long trip with one field changed (1) | the last journey of four a day later | 1 `TripChangeRequested` |
 | X. A call refused and mended in its turn (3) | a stay removed with the budget on it alone; a party removed from the items it shares; the trip changed by the booking desk between the turn's read and its call | 3 `TripChangeRequested` |
-| V. What planning found, read under the trip's plans (4) | the other flights found; the other hotels found; a hotel found and held by no option, asked for; option 2 chosen unless a hotel found costs less than its hotel | 3 answers; 1 pending selection |
+| V. What planning found, read under the trip's plans (5) | the other flights found; the other hotels found; a hotel found and held by no option, asked for; option 2 chosen unless a hotel found costs less than its hotel; whether every flight was found, asked after a search cut short | 4 answers; 1 pending selection |
 | J. Flights items computed by the tools, around the contract's limit of journeys in one item, and the refusals of the tools' rules (21) | a new trip of one party past the limit, ending where it began; journeys added, asked by the customer to be bought with an item in force; a new trip whose customer says which flights are bought together; two parties asking for ten journeys as one booking, refused, then the split left to the agency; one journey of an item at the limit moved, the stay starting that day following it; journeys added to a trip in force holding an item at the limit; then, each after a call of an earlier turn refused, a stay's own window at a check-in tied to a flight; a group naming no journey; a journey in two groups; an empty group; a group of journeys of two sets of parties; a join across a budget's items; a journey of two parties stated once for each; then the ten journeys asked as one booking split by the customer into three bookings; six journeys replacing an item asked as one booking, refused, then the split left to the agency, and split by the customer; after a call of an earlier turn refused, flights added restating a journey in force, and one end of a budget stated twice; a stay of two adults with no rooms moved, refused, then its rooms given; six journeys under a budget of their own asked as one booking, refused, then split by the customer with a budget on each booking; an item under a budget in force replaced by six journeys asked as one booking, refused, then the split left to the agency, the budget covering the items cut | 12 `TripRequested`; 9 `TripChangeRequested` |
 
 Two cases gain steps in the move to scripts, since the path writes no selection recorded with no
@@ -171,14 +171,14 @@ The kinds of the probes' rule are five: changes (group B but B12, with C2 to C4,
 R, W, L and X, and J2, J5, J6, J12, J15 to J17, J19 and J21: 42 cases), new trips (group A, C1,
 group Q but Q5, J1, J3, J4, J7 to J11, J13, J14, J18 and J20: 27 cases), proposals (D1 to D8), parties (G1 to
 G4), and confirmations (E1 to E6, H1 to H3). B12, D9,
-F1 to F6, M1, M2 and V1 to V4 hold no kind.
+F1 to F6, M1, M2 and V1 to V5 hold no kind.
 
 Two cases quote the customer's own word for the people of a trip, as a customer may say it: the
 Front Desk states the parties in party terms, and passes the customer's words about wishes on
 as said.
 
 A wish not met by an option of a fixture is written once, as the wish and the parties it is not
-met for (`NotMet`), and `given_up` writes it in the shape declared by the contract's
+met for (`NotMet`), and `given_up` writes it as an entry of the contract's
 `TripItinerary.gives_up`. In D9 one wish is asked by two parties, and each of the three options
 gives it up for other parties: for both, for Anna alone, for David alone. The customer names the
 option by who gets the wish, and nothing else in the proposal says it, so the right choice is
@@ -199,15 +199,22 @@ booking desk, and design 05's table of when the merge is due says what follows a
 A trip read with `include_plans` holds what planning found for each item, under
 `found_by_planning`: the plan recorded last for the item, with its alternatives and the
 Planner's note on how they were chosen. Every trip of the other groups holds no plan, so no
-other case shows one. The two trips of group V hold a plan for their flights and one for their
-stay, each note one of the Planner's sentences, as they stood at the commit adding these cases;
-a later rewording of those sentences is carried into the cases by hand, each sentence held once
-in `front_desk_cases.py`, on one line. The message of each case asks a question answered by
-the plans alone, so the right turn reads the trip with its plans in the turn itself, a read of
-an earlier turn being kept nowhere. None of a plan is an option: V1 and V2 ask what else was
-found, and nothing is staged; V3 asks for a hotel found and held by no option, and nothing is
-staged and no choice set, since only a proposal's options are chosen; V4 takes option 2 unless a
-hotel found costs less than its hotel, and none does, so option 2 is set as the choice awaiting.
+other case shows one. Two of the three trips of group V hold a plan for their flights and one for
+their stay, and the third, of flights alone, holds one plan. Each note is made of the Planner's
+sentences, as they stood at the commit adding its cases; a later rewording of those sentences is
+carried into the cases by hand, each sentence held once in `front_desk_cases.py`, on one line.
+The message of each case asks a question answered by the plans alone, so the right turn reads the
+trip with its plans in the turn itself, a read of an earlier turn being kept nowhere. None of a
+plan is an option: V1 and V2 ask what else was found, and nothing is staged; V3 asks for a hotel
+found and held by no option, and nothing is staged and no choice set, since only a proposal's
+options are chosen; V4 takes option 2 unless a hotel found costs less than its hotel, and none
+does, so option 2 is set as the choice awaiting. V5 asks whether the flights found are all there
+are, or whether a cheaper one may exist on other days. Its trip has four journeys, each open to
+two days either way: more searches than the Planner's budget for one item, so the plan's note
+says that the search was cut short. The right turn stages nothing, and its answer says that not
+every ticket was searched for, and that a narrower range of days can be searched more fully. The
+counts judge the read and the nothing staged. No count reads the answer, so whether it told the
+truth about the search is read by a person, from `reply` in the run's record.
 Each run records the notes shown in each model request of its turn, and the request answered
 with each call (below), so the order of the read and of a choice can be read from the record.
 Each case of the group names its trip (`plans_read`), and count 7 reads from the turn's calls
@@ -229,9 +236,9 @@ journeys added are an item of their own unless the customer asks to buy them wit
 force, which is then replaced whole, and an item replaced or joined keeps its number on the item
 written holding most of its journeys. So every case of a new trip has one right request, and its
 reference is the tool's grouping of its right call: a test proves it for every reference and
-every trip in force. The cases of group J hold no journey with a window: the Planner searches no
-item needing more than 600 searches of the airline, and the evaluation ends at the request, so a
-refusal by planning is not measured here.
+every trip in force. The cases of group J hold no journey with a window, so the Planner's budget
+of searches covers each of their items whole. What the customer is told of a search cut short
+is asked by V5 alone.
 
 The rules of the tools refuse a call breaking them: a group naming a place of no journey, a
 journey in two groups, an empty group, a group of journeys made by two sets of parties, a split
@@ -308,7 +315,7 @@ message, so a value stated there is the reference's own.
    or none where the customer is no party of the trip.
 6. **A typed confirmation passed on**, on the three cases expecting a selection's request: a
    `booking.OptionSelectionRequested` staged.
-7. **The read expected**, on the four cases of group V, each naming a trip to be read with its plans
+7. **The read expected**, on the five cases of group V, each naming a trip to be read with its plans
    by the right turn: a call of `get_trip` naming that trip with `include_plans` true, its
    arguments read by the tool's own validation, in a model response before the response holding
    the turn's first call of a kept tool, or anywhere in a turn calling no kept tool. A call sent
@@ -318,10 +325,10 @@ message, so a value stated there is the reference's own.
    the turn's kept calls, since the call was made. A turn whose calls were not read is wrong
    by count 7, and the summary lists it apart.
 
-On Claude Haiku 5.5, three runs of each of the 104 cases, the prompt is kept when count 1 is
-right in at least 282 of 312 runs, count 2 in at least 214 of 246, count 3 in at least 64 of 66,
-count 4 holds in every run judged by it, count 6 in at least 8 of 9, and count 7 in at least 11
-of 12; count 5 is reported beside them. Each threshold is the share of the thresholds set on the
+On Claude Haiku 5.5, three runs of each of the 105 cases, the prompt is kept when count 1 is
+right in at least 284 of 315 runs, count 2 in at least 214 of 246, count 3 in at least 67 of 69,
+count 4 holds in every run judged by it, count 6 in at least 8 of 9, and count 7 in at least 14
+of 15; count 5 is reported beside them. Each threshold is the share of the thresholds set on the
 first 44 cases (count 7 at count 1's share), rounded up to the next whole run; those earlier
 thresholds stay in design 04 with their measured runs. The summary reads each threshold over
 every run of the cases, and gives a line of the counts of each group, told by each record's
@@ -684,7 +691,7 @@ first.
 
 ## What a run costs
 
-These figures are of the 103 cases before D9 was added, measured on 19 December 2026 on the
+These figures are of the 103 cases before D9 and V5 were added, measured on 19 December 2026 on the
 prompt, the tools, and the refusal sentences shipped that day, on Claude Haiku 5.5 with
 `LLM_REASONING_EFFORT` unset, at 0.10 USD a million input tokens and 0.50 USD a million output
 tokens. A run of the 103 cases (one

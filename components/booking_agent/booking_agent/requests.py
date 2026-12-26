@@ -36,7 +36,7 @@ from travel_agency.events.planning import (
 )
 
 from .catalogue import CAP, Catalogue, Computed, EarlierPick, Kept, Shown, cut_words
-from .pricing import BudgetSum, choice_of, fare_code, offer_ids
+from .pricing import BudgetSum, alternative_code, choice_of, fare_code, offer_ids
 from .prompts import render
 from .requirements import (
     LimitName,
@@ -207,32 +207,54 @@ def propose_request(trip: Trip) -> str:
 def _computed_line(requirements: TripRequirements, combination: Computed) -> str:
     """One combination computed by code, under the name of every measure answered by it: its
     fares' codes, its total, each budget's sum with its distance from each limit, and, for the
-    closest to the option approved earlier, what it keeps for each item."""
+    closest to the option approved earlier, the items held to planning's marks, where there are
+    any, and what it keeps for each item, or for each journey of an item where they differ."""
     found = combination.priced
     currency = found.total.currency
     parts = [f"total {money_words(found.total.amount, currency)}"]
     parts += [_budget_sum(sums) for sums in found.budgets]
+    if combination.held_to_marks:
+        parts.append(_held_to_marks(combination.held_to_marks))
     if combination.kept:
         kinds = {item.item: item.wanted.kind for item in requirements.items}
-        kept = [f"item {each.item}, {_kept(each, kinds[each.item])}" for each in combination.kept]
+        kept = [_kept(each, kinds[each.item]) for each in combination.kept]
         parts.append(f"beside the option approved: {'; '.join(kept)}")
     return f"{' and '.join(combination.names)}: {' '.join(found.codes)}: {'; '.join(parts)}"
 
 
+def _held_to_marks(held: Mapping[int, Sequence[str]]) -> str:
+    """The items held to planning's marks in the closest combination, with the wishes stated on
+    them since the approval. The marks are counted over all of these items, so they are named
+    together."""
+    wishes = sorted({id for ids in held.values() for id in ids}, key=lambda id: int(id[1:]))
+    items = items_words(sorted(held)) + (" together" if len(held) > 1 else "")
+    return (
+        f"for {_joined(wishes)}, stated or changed since the approval, code counted the broken "
+        f"wishes on {items}: no combination within the limits has fewer"
+    )
+
+
 def _kept(kept: Kept, kind: str) -> str:
-    """What the closest combination keeps of one item's pick, in words."""
-    flown = kind == "flights"
-    same = f"the same {'flights' if flown else 'hotel'}"
-    moved = "on other days" if flown else "on other days or with another number of rooms"
+    """What the closest combination keeps of one item's pick, or of one journey of it, in words."""
+    of = f"item {kept.item}"
+    if kept.journey is not None:
+        of += f", journey {kept.journey}"
+        same, moved = "the same flight", "on another day"
+    elif kind == "flights":
+        same, moved = "the same flights", "on other days"
+    else:
+        same, moved = "the same hotel", "on other days or with another number of rooms"
     match kept.keeps:
+        case "the same flight":
+            return f"{of}, {same} on the same terms"
         case "other terms":
-            return f"{same} on other terms"
+            return f"{of}, {same} on other terms"
         case "other days or rooms":
-            return f"{same} {moved}, on the same terms"
+            return f"{of}, {same} {moved}, on the same terms"
         case "other days or rooms, on other terms":
-            return f"{same} {moved}, on other terms"
+            return f"{of}, {same} {moved}, on other terms"
         case _:
-            return kept.keeps
+            return f"{of}, {kept.keeps}"
 
 
 def _budget_sum(sums: BudgetSum) -> str:
@@ -333,7 +355,8 @@ def _rejected_picks(trip: Trip, plans: Sequence[str], codes: Sequence[str]) -> d
 
 
 def _earlier_lines(requirements: TripRequirements, earlier: Sequence[EarlierPick]) -> list[str]:
-    """Each item in force, with the pick of the earlier choice and what it was, or no pick."""
+    """Each item in force, with the pick of the earlier choice, what of it is still on offer and
+    what it was, or no pick."""
     if not earlier:
         return []
     by_item = {each.pick.item: each for each in earlier}
@@ -343,12 +366,29 @@ def _earlier_lines(requirements: TripRequirements, earlier: Sequence[EarlierPick
         if found is None:
             lines.append(f"item {item.item}: no earlier pick, since the item came with a change")
             continue
-        was = _pick_facts(found.pick)
-        if found.code is None:
-            lines.append(f"item {item.item}: no longer offered; it was {was}")
-        else:
-            lines.append(f"item {item.item}: {found.code}, {was}")
+        lines.append(f"item {item.item}: {_still_offered(found)}{_pick_facts(found.pick)}")
     return lines
+
+
+def _still_offered(earlier: EarlierPick) -> str:
+    """What of an earlier pick is still on offer, in the words before what it was: its fare, under
+    its code; its flights or its hotel alone, under the code of their alternative; or neither."""
+    if earlier.code is not None:
+        return f"{earlier.code}, "
+    flights, code = earlier.pick.offered.kind == "flights", earlier.alternative_code
+    if code is not None:
+        same = (
+            "the same flights still are, on the same days"
+            if flights
+            else "the same hotel still is, on the same dates with as many rooms"
+        )
+        return f"its fare is no longer offered, but {same}, as {code}; it was "
+    gone = (
+        "its flights are no longer offered together on the same days"
+        if flights
+        else "its hotel is no longer offered on the same dates with as many rooms"
+    )
+    return f"{gone}; it was "
 
 
 def _pick_facts(pick: Pick) -> str:
@@ -381,7 +421,7 @@ def _catalogue(
 
 
 def _alternative_line(shown: Shown, alternative: Alternative) -> str:
-    code = f"{shown.item}-{shown.alternative + 1:02d}"
+    code = alternative_code(shown.item, shown.alternative)
     said = [
         _offered(alternative.offered),
         f"Planning's reason: {alternative.rationale.rstrip('.')}",
