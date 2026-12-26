@@ -62,8 +62,9 @@ settings of the Booking agent are read from `.env`, and all three are optional.
 `BOOKING_PROPOSING_CAP` is the most alternatives shown to the proposing turn over all items,
 150 where it is unset: a plan holding more is cut by equal share from the end of the Planner's
 order. `LLM_TEMPERATURE` and `LLM_REASONING_EFFORT` are sent with every model call only when
-set, as for the Planner. A local model needs the request to fit its context, so the local
-example in `.env.example` sets the cap at 32, beside Ollama's context length of 32768; see
+set, as for the Planner. A local model needs each request to fit its context, so the Ollama
+blocks of `.env.example` set the cap at 32, and the Planner's `PLANNER_RANK_ROWS` at 20, for
+Ollama's context length of 32768; see
 [Local models with Ollama](../../README.md#local-models-with-ollama).
 
 The acts' dates are counted from today: Anna leaves on the first Sunday at least 21 weeks
@@ -641,6 +642,7 @@ states nothing.
   in the stream, with a longer pause before each new start. Stop it with `docker compose stop`
   and the service's name, correct the cause named in its log, and start it again.
 - **Ollama is slow, or a proposal ignores the wishes.** A trip is several model calls, and the
-  proposing request is long. A request longer than Ollama's context length is cut with no
-  error. See [Local models with Ollama](../../README.md#local-models-with-ollama) in the
-  repository README for the GPU options and the context length.
+  Planner's ranking request and the proposing request are long. A request longer than Ollama's
+  context length is cut with no error. See
+  [Local models with Ollama](../../README.md#local-models-with-ollama) in the repository README
+  for the GPU options and the context length.

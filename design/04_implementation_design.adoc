@@ -1756,6 +1756,55 @@ what each agent requires of a model, and which models were measured on which ste
   best by one ordering; with the choices beaten by no other kept in its place, the setting is
   reached seldom (a median of 18.5 rows ranked, below). A plan holds at most 64 alternatives
   whatever the setting.
++
+`.env.example`'s example of a local model sets 20, for the context length of 32,768. The
+ranking request grows with the rows and with the fares of each row, and a row shows every fare
+still open: up to 4 for two journeys, 8 for three, and 16 for four, where each journey may be
+bought in either of two fare brands. The requests were rendered at each number of rows on
+2026-12-25, with no model asked: from the translations recorded in 303 runs of the Planner's
+evaluation, from the plan requests of Booking's evaluation, and from flights of three to five
+journeys, Chapter 2's among them. Their tokens are counted at 0.67 a character, the most of any
+recorded ranking request. The largest request, by the journeys of its flights:
++
+[cols="2,1,1,1,1", options="header"]
+|===
+| Item | 60 rows | 25 rows | 22 rows | 20 rows
+
+| A stay, or flights of one or two journeys
+| 21,200
+| 10,800
+| 10,300
+| 9,500
+
+| Flights of three journeys
+| 35,900
+| 18,400
+| 16,700
+| 15,600
+
+| Flights of four or five journeys
+| 72,900
+| 32,800
+| 29,400
+| 27,100
+|===
++
+An answer has an output limit of 16,000 tokens, which leaves 16,768 for the request. So 22 is
+the most rows fitting flights of three journeys, and 20 keeps a margin of 7 percent, since a
+local model counts tokens its own way. (On 2026-12-09 it counted fewer: 13,200 input tokens an
+item for the two calls, and 17,800 on Claude Haiku 5.5.) The request for flights of four or five
+journeys fits whole at 20, with about 5,600 tokens left for its answer; the longest answer
+recorded for such flights held 3,500, and the longest of any item 6,300. Only about 10 rows
+would leave it 16,000, and at 10 the cut loses right answers (below). What makes that request
+long is the fares of a row, and no setting bounds them.
++
+At 20 rows the cut loses no right answer of the evaluation: with a scripted, perfect ranking,
+the right answer is first in every case from a perfect translation, and in all 303 runs from
+the recorded ones. At 10 rows the cut loses it in three cases. The cost of 20 is in what the
+model sees: the cut keeps only the rows beaten by no other, so an item just above the limit
+falls well below it. A stay of 21 to 25 hotels on fixed dates is ranked on 3 to 11 of them, and
+the others follow in the plan, placed by code. How well the local model ranks at this setting
+was not measured.
 * **Each agent sets its own call.** The settings of a model call (the output limit, a
   temperature, reasoning, retries, the fallback list) are set by
   each agent in its own set-up code, where it builds its model, and no value is shared by
@@ -1900,7 +1949,9 @@ What each agent asks of its model, and its largest request:
   field's type.
 | The ranking request, at most `PLANNER_RANK_ROWS` rows with their fares: at 60 rows, about
   17,300 input tokens at the median on 2026-12-25, and 70,100 at the most, on two return
-  tickets of many fares (10,300 at the median when first measured). A translation request was
+  tickets of many fares (10,300 at the median when first measured); at the 20 rows of the local
+  example, at most about 15,600 for flights of up to three journeys and 27,100 for four or five;
+  with room for an answer of 16,000 tokens. A translation request was
   about 5,900 input tokens for flights and 6,600 for a stay.
 
 | `FrontDesk` (PydanticAI)
@@ -3099,16 +3150,20 @@ time, and the smaller model is not enough for the proposing turn.
 
 *The context length of a local model.* `compose/ollama.yaml`'s service pulls and
 health-checks every local model named by the eight model variables, and sets the context
-length of the agents' largest request (`OLLAMA_CONTEXT_LENGTH`, 32768 by default, the
-value of the local measurement), which holds a proposing request at the local example's cap
-(`BOOKING_PROPOSING_CAP`, set from the measured size of a request with its fares) and an
-answer of 16,000 tokens; the measured request of 82 alternatives of one fare each was about
-15,400 input tokens. A local model at the default cap of 150 needs the context length raised
-to 131072, since its request reached about 68,500 input tokens, and a trip whose flights hold
-three or four journeys has longer alternatives, so its request at the same cap is longer; the
-root README says so, and
-says the same for an Ollama on the host. Without it a local model is
-sent no context size, and a proposing request is cut with no error.
+length (`OLLAMA_CONTEXT_LENGTH`, 32768 by default, the value of the local measurement).
+Without it a local model is sent no context size, and a long request is cut with no error. Two
+requests pass that length at their defaults, so the local example limits both, each from the
+measured size of its request with its fares and with room for an answer of 16,000 tokens:
+Booking's proposing request (`BOOKING_PROPOSING_CAP`, 32) and the Planner's ranking request
+(`PLANNER_RANK_ROWS`, 20). The Front Desk's requests, about 17,000 input tokens at the most
+measured, have no such setting, and leave about 15,700 for an answer. A local model at the two
+defaults needs the context length raised to 131072, since the proposing request reached about
+68,500 input tokens at 150 alternatives and the ranking request 70,100 at 60 rows.
+
+What the two limits leave: the ranking request for flights of four or five journeys has less
+room for its answer (above), and a trip whose flights hold three or more journeys has longer
+alternatives, so its proposing request at the same cap is longer. The root README says so, and
+says the same for an Ollama on the host.
 
 == Repository Layout Conventions
 

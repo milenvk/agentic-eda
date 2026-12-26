@@ -160,13 +160,33 @@ Agent Requires of Its Model").
 
 Ollama reads a request up to its context length, and cuts a longer request with no error. The
 Ollama blocks set it to 32768 (`OLLAMA_CONTEXT_LENGTH`, read by the Ollama container; an
-Ollama on the host reads it from its own environment, as above). The longest
-request is the Booking agent's proposing request: at its default cap of 150 alternatives it
-held up to about 68,500 input tokens on the book's five-item trip. So the Ollama blocks also
-set `BOOKING_PROPOSING_CAP=32`, the largest cap whose request leaves room for an answer of
-16,000 tokens in 32768. A trip whose flights hold three or four journeys has longer
-alternatives, so its request at the same cap is longer. A machine with the memory for it may
-raise both together: the default cap needs a context length of 131072.
+Ollama on the host reads it from its own environment, as above). Two requests are too long
+for it at their default settings, so the Ollama blocks set a lower limit on each. The figures
+below are tokens as counted by Claude Haiku 5.5; a local model counts its own way.
+
+- *The Booking agent's proposing request* held up to about 68,500 input tokens on the book's
+  five-item trip, at its default cap of 150 alternatives. `BOOKING_PROPOSING_CAP=32` is the
+  largest cap whose request leaves room for an answer of 16,000 tokens in 32768.
+- *The Planner's ranking request* grows with the rows shown and with the fares of each row, and
+  a row of several journeys has many fares: up to 8 for three journeys, and 16 for four. At the
+  default of 60 rows it held up to about 25,000 input tokens on the book's flights of three
+  journeys, and 70,100 on flights of four. With `PLANNER_RANK_ROWS=20` a request of at most
+  three journeys holds up to about 15,600, which leaves room for an answer of 16,000.
+
+The lower limits have a cost: the model chooses among fewer alternatives, and code decides
+which ones it sees. A stay with a room left in more than 20 hotels, for one, is ranked on a few
+of them, and the others follow in the plan in code's order. The Planner's 20 rows were chosen
+from the size of its requests, and were not measured on the local model.
+
+Some requests stay longer than these limits allow for. The Planner's request for flights of
+four or five journeys holds up to about 27,100 input tokens at 20 rows: it is read whole, with
+about 5,600 left for the answer in place of 16,000. The Booking agent's alternatives are longer
+where an item's flights hold three or more journeys, so its request at the same cap is longer
+too. A local fallback model beside a provider's model is sent the same requests as that model,
+so it needs the same two limits, or a longer context.
+
+A machine with the memory for it may raise the three settings together: the defaults of the two
+limits need a context length of 131072.
 
 Per-chapter setup instructions are in each chapter directory's README. Minimal web UIs join
 as the channels grow: Web Chat (`:8000`) in chapter 4, the self-service Web Portal (`:8001`)

@@ -8,8 +8,12 @@ the policy: a failing demo script or preparation step would otherwise run again 
 The event dashboard runs behind its profile, its port published on this machine only, and
 every service opening the broker reports each event received, apart from the audit consumer
 and the dashboard, neither of them drawn.
+
+The Ollama blocks of `.env.example` set the limits of the long requests, for the context length
+of the shared fragment.
 """
 
+import re
 from pathlib import Path
 
 import pytest
@@ -18,6 +22,7 @@ import yaml
 CHAPTER = Path(__file__).parent.parent
 FRAGMENTS = Path("/compose")  # mounted by compose.tests.yaml
 FILES = [CHAPTER / "compose.yaml", *sorted(FRAGMENTS.glob("*.yaml"))]
+ENV_EXAMPLE = Path("/env.example")  # mounted by compose.tests.yaml
 # The reader's settings of the two agents, read from `.env` alone.
 READERS_SETTINGS = {
     "LLM_MODEL",
@@ -57,6 +62,39 @@ def test_the_readers_settings_reach_booking_and_the_planner_from_env():
     for name in ("booking-agent", "planner"):
         assert chapter[name]["env_file"] == [{"path": "../../.env", "required": False}], name
         assert not READERS_SETTINGS & set(chapter[name].get("environment", {})), name
+
+
+def ollama_blocks() -> list[dict[str, str]]:
+    """The settings of each block of `.env.example` naming a local model as LLM_MODEL, every
+    line of it commented out. A block is one paragraph, with no empty line in it."""
+    blocks = [
+        dict(re.findall(r"^# ([A-Z_]+)=(.*)$", block, re.MULTILINE))
+        for block in ENV_EXAMPLE.read_text().split("\n\n")
+    ]
+    return [block for block in blocks if block.get("LLM_MODEL", "").startswith("ollama")]
+
+
+def test_every_ollama_block_bounds_the_long_request_of_each_agent():
+    """Ollama cuts a request longer than its context length with no error, so each block sets
+    the most alternatives of Booking's proposing request and the most rows of the Planner's
+    ranking request, the same in every block: a reader copies one block alone."""
+    blocks = ollama_blocks()
+    assert len(blocks) == 3
+    for name in ("BOOKING_PROPOSING_CAP", "PLANNER_RANK_ROWS"):
+        values = {block.get(name) for block in blocks}
+        assert len(values) == 1 and int(values.pop() or 0) > 0, name
+
+
+def test_every_ollama_block_starting_a_container_sets_the_fragments_context_length():
+    """The two limits were chosen for one context length. An Ollama on the host reads its own
+    environment, so its block sets none."""
+    fragment = yaml.safe_load((FRAGMENTS / "ollama.yaml").read_text())["services"]
+    for block in ollama_blocks():
+        in_container = {"OLLAMA_ENABLED", "OLLAMA_GPU"} & set(block)
+        assert ("OLLAMA_CONTEXT_LENGTH" in block) == bool(in_container)
+        for service in fragment.values() if in_container else ():
+            default = f"${{OLLAMA_CONTEXT_LENGTH:-{block['OLLAMA_CONTEXT_LENGTH']}}}"
+            assert service["environment"]["OLLAMA_CONTEXT_LENGTH"] == default
 
 
 def test_the_audit_record_is_written_to_a_directory_named_by_a_variable_data_by_default():
