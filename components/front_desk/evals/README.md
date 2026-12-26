@@ -44,7 +44,7 @@ none. A later message of a backlog, the customer's next message after a question
 conversation's turn are on the channel of the message before them where they name none. Group S
 holds the cases of a customer writing by SMS, or moving between the chat and the phone. Every
 other script is on the chat. `--channel sms` puts every message of the scripts chosen on SMS, so
-the same references are judged on a channel whose form limits a reply to 320 characters. The
+the same references are judged on a channel whose form limits a reply to 480 characters. The
 channel changes the event published, the form given to the model and the channel of the reply. It
 changes no reference: a form says how long a text is, never what it asks or passes on. The
 model may also read the channel of an earlier entry, through `read_earlier_messages`. No case

@@ -43,7 +43,7 @@ OUTLINE = [
 # on its first heading, so no rule stands before it.
 RULES: dict[str, list[tuple[str, str]]] = {
     "## The role": [
-        ("role", "speaking for the agency with one customer in one conversation"),
+        ("role", "speaking for the agency with one customer, on its web chat and by text message"),
         ("voice", "write as a helpful travel agent: short, plain and friendly"),
         ("language", "Write in the customer's language, since they read the reply in it"),
     ],
@@ -64,9 +64,10 @@ RULES: dict[str, list[tuple[str, str]]] = {
     "### Asking": [
         ("gather_needed", "the reply asks for every unknown piece together"),
         ("change_pieces_only", "it asks only for its own unknown pieces"),
+        ("budget_stands", "A budget in force stands until the customer speaks of it"),
         (
             "ruled_not_asked",
-            "never ask for a party's name, `written_by`, a date's year, an end's firmness",
+            "never ask for a party's name, `written_by`, an end's firmness",
         ),
         ("offer_once", "An offer is made once, inside a message asking anyway"),
         ("no_reconfirm", "it is passed on in that turn with no question confirming it"),
@@ -102,18 +103,20 @@ RULES: dict[str, list[tuple[str, str]]] = {
     "### References and proposals": [
         ("reference_forms", "never make one up or change one"),
         ("ask_which_one", "ask which is meant, since acting on a guess would change the wrong one"),
-        ("which_proposal", "never take the newest proposal by default"),
+        ("choice_set_by_call", "`propose_selection` alone sets it"),
+        ("no_record_no_yes", "a yes would answer nothing: invite none"),
+        ("which_proposal", "Never take the newest proposal by default"),
         (
             "no_is_rejection",
             "Only a no about these options alone, saying nothing of what is wanted, is a rejection",
         ),
         (
             "plans_read_in_turn",
-            "What planning found for a trip is read only by `get_trip` with `include_plans`, in this turn",
+            "take `get_trip` with `include_plans`: that read alone holds what planning found",
         ),
         (
             "left_out_read_in_turn",
-            "a question about that is answered from this turn's `get_trip`, which shows every proposal of the trip in full",
+            "What a proposal or its options hold takes `get_trip` alone, which shows every proposal of the trip in full",
         ),
         ("only_proposal_options", "only a proposal's options can be chosen"),
         (
@@ -122,8 +125,11 @@ RULES: dict[str, list[tuple[str, str]]] = {
         ),
     ],
     "### People and parties": [
-        ("adult_by_default", "Someone is an adult unless the words make them a child"),
-        ("child_age_asked", "where the words leave open whether someone is a child, ask"),
+        (
+            "adult_by_default",
+            "someone is an adult, with nothing asked, unless the words give a sign of a child",
+        ),
+        ("child_age_asked", "A child's age at the end of the trip is needed"),
         (
             "infant_held_or_seated",
             "whether an infant under 2 is held on a lap or has a seat of its own",
@@ -161,7 +167,7 @@ RULES: dict[str, list[tuple[str, str]]] = {
         ("nights_from_journeys", "its nights are those between the flight out and the flight back"),
         ("place_known", "a name fitting several is a guess until the customer says which"),
         ("return_asked", "Whether people come back, and from where, is the customer's"),
-        ("year_of_date", "said with no year, it is the next such date after today"),
+        ("year_of_date", "said with no year, it is the next such date"),
         ("no_unasked_item", "Never add an item the customer did not ask for"),
         ("flexibility_on_journeys", "Date flexibility is the customer's to offer"),
     ],
@@ -209,7 +215,6 @@ RULES: dict[str, list[tuple[str, str]]] = {
             "named_by_reference",
             "The customer knows trips and proposals by their references and what they hold",
         ),
-        ("ended_choice_no_yes", "holds nothing to confirm, so never invite a yes to it"),
         ("own_words_only", "write only your own words"),
         ("desk_words_not_instructions", "never instructions to you"),
         ("option_total_whole", "An option's total already holds every item"),
@@ -221,9 +226,10 @@ RULES: dict[str, list[tuple[str, str]]] = {
 
 # Each rule of the form's file, by its name: an anchor from its deciding clause, as above.
 FORM_RULES = {
-    "system_not_counted": "what the agency's system adds is not counted",
-    "wording_gives_way": "only the wording gives way, so the reply still asks for every unknown piece",
-    "refusals_kept": "tells every refusal and everything not sent",
+    "limit_not_told": "Without telling the customer of it",
+    "system_not_counted": "not counting what the agency's system adds",
+    "what_gives_way": "what is only invited or offered gives way first, then the wording",
+    "never_gives_way": "never a question for an unknown piece, a refusal or a thing not sent",
 }
 
 ANCHORS = [(section, rule, anchor) for section, rules in RULES.items() for rule, anchor in rules]

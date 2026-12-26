@@ -196,7 +196,7 @@ def test_the_form_of_each_channel_built_is_declared_as_data_and_email_declares_n
     record is written. A channel not built yet declares no form."""
     assert {channel: form.model_dump() for channel, form in customer.FORMS.items()} == {
         "chat": {"reply_characters": None, "records": "full"},
-        "sms": {"reply_characters": 320, "records": "brief"},
+        "sms": {"reply_characters": 480, "records": "brief"},
     }
     assert set(customer.FORMS) == set(get_args(Channel)) - {"email"}
 
@@ -205,8 +205,8 @@ def test_the_form_of_each_channel_built_is_declared_as_data_and_email_declares_n
     "form",
     [
         {"records": "full"},
-        {"reply_characters": 320},
-        {"reply_characters": 320, "records": "short"},
+        {"reply_characters": 480},
+        {"reply_characters": 480, "records": "short"},
         {"reply_characters": 0, "records": "brief"},
     ],
 )

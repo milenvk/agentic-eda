@@ -2792,7 +2792,7 @@ stands on one channel and the others would be read by nobody.
 
 | The model's words (`reply_characters`)
 | no limit
-| at most 320 characters
+| at most 480 characters
 | declared with the channel in Chapter 5
 
 | The record of a fact (`records`)
@@ -2858,10 +2858,11 @@ customer was shown, and that a question about what it leaves out is answered fro
   was sent shows each part of a new trip or a change, since a value filled by code is corrected
   from it; and the wishes of a new trip are told as read, since one sentence of the customer
   corrects a reading.
-* **What the form leaves:** the 320 characters are an instruction to the model and not a
+* **What the form leaves:** the 480 characters are an instruction to the model and not a
   guarantee. A longer reply is sent whole, in more segments: no code cuts the model's words, since
-  a cut could remove a question or a refusal. The prompt says that only the wording gives way, and
-  no check of words catches a question dropped to keep within the limit (Collecting a Request, The
+  a cut could remove a question or a refusal. The prompt says what gives way: first what is only
+  invited or offered, then the wording, and never a needed question, a refusal or a thing not sent.
+  No check of words catches a question dropped to keep within the limit (Collecting a Request, The
   question, and what follows).
 
 == Outbound Channel Routing Matrix

@@ -49,7 +49,7 @@ class Form(BaseModel):
 # Chapter 5.
 FORMS: dict[Channel, Form] = {
     "chat": Form(reply_characters=None, records="full"),
-    "sms": Form(reply_characters=320, records="brief"),
+    "sms": Form(reply_characters=480, records="brief"),
 }
 
 # The values of a request sent by a staging tool of the Front Desk, held on the turn's entry and

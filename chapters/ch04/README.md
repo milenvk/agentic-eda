@@ -476,7 +476,7 @@ under the front desk's words, after `--`: `Sent: a change of trip K7M2QX (bookin
 
 A phone's reader takes less at once, so the form declared for SMS is shorter than the chat's, in
 two values of [events/customer.py](../../lib/travel_agency/travel_agency/events/customer.py). The
-model is told to keep its own words within 320 characters. And a proposal is told in brief: each
+model is told to keep its own words within 480 characters. And a proposal is told in brief: each
 option with its total, its label, the wishes given up by the option as a whole and any soft limit
 passed, but not its rationale, its picks (with the wishes not met by each), or how long its prices
 hold. Ask about an option by text, and the Front Desk answers from the trip read in TripsView.
@@ -561,7 +561,7 @@ each other.
   proposal may come in the chat. Where the earlier request had no reply of the Front Desk, as for
   a trip opened by a script, that proposal is told on no channel, and the customer hears of it by
   asking.
-- **The length of a reply by SMS is the model's to keep.** The 320 characters are an instruction in
+- **The length of a reply by SMS is the model's to keep.** The 480 characters are an instruction in
   the prompt, for the model's own words alone. A longer reply is sent whole, in more segments, since
   a cut could remove a question or a refusal, and no code checks that a short reply asks for
   everything still unknown.
