@@ -9,7 +9,8 @@ words, where a reworded line would pass for an act with no outcome.
 
 On the scripted model, a check asks for what the README says each act shows. With `--real`, the
 model of the reader's `.env` answers, so a check asks only for the outcome named by the README:
-the events and the stored entries, never a value written by the scripted answers.
+the events and the stored entries, never a value written by the scripted answers. The messages of
+Act 5 are fixed in both modes, so both ask for the dates and the option stated by them.
 
 Inside the stack:
 
@@ -22,12 +23,13 @@ import json
 import os
 import sys
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import date, timedelta
 
 import another_customers_trip
 import customer
 import delivered_twice
+import text_messages
 from web_chat import ANNA, ASKS, CUSTOMER_IDS, DAVID, LABELS, TO_BOOKING, said, trips_of
 
 from gate_support import days
@@ -42,6 +44,7 @@ from gate_support.scripted import (
     option,
     planner,
     presenting,
+    read_then_change,
     record,
     replies,
     says,
@@ -50,6 +53,7 @@ from gate_support.scripted import (
     wish,
 )
 from travel_agency import event_types as types
+from travel_agency.events.customer import FORMS, Channel
 from travel_agency.reference import proposal_reference, trip_reference
 
 ANNA_ID, DAVID_ID = CUSTOMER_IDS[ANNA], CUSTOMER_IDS[DAVID]
@@ -131,11 +135,21 @@ def trip_findings(records: Records, trip: dict) -> list[str]:
     return found
 
 
-def told_findings(records: Records, fact: dict, trip_id: int) -> list[str]:
-    customer_id = fact["data"]["customer_id"]
-    if records.entries(customer_id, record_type="fact_received", event_id=fact["id"]):
+def told_findings(records: Records, fact: dict, trip_id: int, channel: Channel = "chat") -> list[str]:  # fmt: skip
+    if telling(records, fact, channel):
         return []
-    return [f"{fact['type']} {fact['id']} of trip {trip_id} is told in no record of the chat"]
+    return [
+        f"{fact['type']} {fact['id']} of trip {trip_id} is told in no record on the channel "
+        f"{channel}"
+    ]
+
+
+def telling(records: Records, fact: dict, channel: Channel) -> list[dict]:
+    """The records telling a fact on a channel, by the fact's id."""
+    customer_id = fact["data"]["customer_id"]
+    return records.entries(
+        customer_id, record_type="fact_received", event_id=fact["id"], channel=channel
+    )
 
 
 def annas_trip(records: Records, act: int) -> tuple[dict | None, list[str]]:
@@ -177,13 +191,14 @@ def act_1(records: Records, first: date) -> list[str]:
 
 def choice_findings(records: Records, selection: dict, trip_id: int) -> list[str]:
     """The choice passed on is told in a record, after the record restating the same option."""
-    sent = records.entries(ANNA_ID, record_type="choice_sent", event_id=selection["id"])
+    sent = records.entries(ANNA_ID, record_type="choice_sent", event_id=selection["id"], channel="chat")  # fmt: skip
     if not sent:
         return [f"the choice passed on for trip {trip_id} is told in no record of the chat"]
     chosen = selection["data"]
     restated = records.entries(
         ANNA_ID,
         record_type="choice_awaiting",
+        channel="chat",
         seq=sent[0].get("awaiting_seq"),
         trip_id=trip_id,
         proposal=chosen["proposal"],
@@ -262,7 +277,175 @@ def act_4(records: Records, first: date) -> list[str]:
     return found
 
 
-CHECKS = {1: act_1, 2: act_2, 3: act_3, 4: act_4}
+def act_5(records: Records, first: date) -> list[str]:
+    """One conversation on two channels: the change of Act 1's trip texted, answered and proposed by
+    SMS, the proposal in brief; a question in the chat answered there; and an option of the proposal
+    restated, passed on and approved in the chat. The answer and the proposal come in either
+    order."""
+    trips = records.trips(ANNA_ID)
+    if not trips:
+        return ["Anna holds no trip, where Act 5 changes the trip of Act 1"]
+    trip = trips[0]
+    trip_id = trip["data"]["trip_id"]
+    texts = records.events(types.SMS_CUSTOMER_SENT)
+    if [each["data"]["from_phone"] for each in texts] != [text_messages.ANNAS_PHONE]:
+        return [
+            f"the audit record holds {len(texts)} texts, where Anna's one text is due and a number "
+            "of no customer leaves none"
+        ]
+    text = texts[0]["id"]
+    texted = records.entries(ANNA_ID, kind="customer", channel="sms", correlation_id=text)
+    if len(texted) != 1:
+        return [f"Anna's text {text} was stored {len(texted)} time(s) by SMS, where it is stored once"]  # fmt: skip
+    found = channel_findings(records) + answer_findings(records, texted[0])
+    changes = [e for e in records.of_trip(types.TRIP_CHANGE_REQUESTED, trip) if e["correlationid"] == text]  # fmt: skip
+    if not changes:
+        return [*found, f"Anna's text sent no {types.TRIP_CHANGE_REQUESTED} for trip {trip_id}"]
+    proposals = records.of_trip(types.PROPOSAL_READY, trip)
+    answering_it = [e for e in proposals if e["correlationid"] == text]
+    if not answering_it:
+        return [*found, f"the change of trip {trip_id} sent by the text {text} has no {types.PROPOSAL_READY}"]  # fmt: skip
+    changed = answering_it[0]
+    for fact, channel in ((proposals[0], "chat"), (changed, "sms")):
+        found += told_findings(records, fact, trip_id, channel)
+        found += form_findings(records, fact, channel)
+    chats = [row for row in records.entries(ANNA_ID, kind="customer", channel="chat") if row["seq"] > texted[0]["seq"]]  # fmt: skip
+    if chats:
+        found += answer_findings(records, chats[0])
+    else:
+        found.append("Anna wrote nothing in the chat after her text")
+    found += moved_findings(records, trip, changes[-1])
+    found += approval_findings(records, trip, changed["data"]["proposal"])
+    if records.requests is not None and not found:
+        found += scripted_change_findings(changes[-1], first)
+    return found
+
+
+def moved_findings(records: Records, trip: dict, change: dict) -> list[str]:
+    """The dates of the change, stated by the text: the flight home on the day after the one in
+    force, and the hotel until that day. The requirements in force are those of the revision
+    answered by the change, held by the fact opening the trip or changing it."""
+    trip_id, revision = trip["data"]["trip_id"], change["data"]["requirements_revision"]
+    facts = [trip, *records.of_trip(types.TRIP_CHANGED, trip)]
+    before = [e["data"] for e in facts if e["data"]["requirements_revision"] == revision]
+    if not before:
+        return [f"the change of trip {trip_id} answers revision {revision}, held by no fact"]
+    due = text_messages.home_a_day_later(before[0]["requirements"]).isoformat()
+    wanted = [item["wanted"] for item in change["data"]["requirements"]["items"]]
+    home = [each["journeys"][-1]["departure_date"] for each in wanted if each["kind"] == "flights"]
+    until = [each["check_out"] for each in wanted if each["kind"] == "stay"]
+    return [
+        f"the change of trip {trip_id} {said} {held}, where Anna's text asks for {due}"
+        for said, held in (("flies home on", home), ("keeps the hotel until", until))
+        if held != [due]
+    ]
+
+
+def approval_findings(records: Records, trip: dict, proposal: int) -> list[str]:
+    """One option of the proposal passed on, restated before, and approved, each told in the chat:
+    the option named by the act's script."""
+    trip_id = trip["data"]["trip_id"]
+    found, passed = [], {}
+    for event_type, due in (
+        (types.OPTION_SELECTION_REQUESTED, "the act passes on one"),
+        (types.ITINERARY_APPROVED, "the act ends on one"),
+    ):
+        events = [e for e in records.of_trip(event_type, trip) if e["data"]["proposal"] == proposal]
+        passed[event_type] = events
+        if len(events) != 1:
+            found.append(f"proposal {proposal} of trip {trip_id} has {len(events)} {event_type}, where {due}")  # fmt: skip
+    if found:
+        return found
+    (selection,), (approved,) = passed.values()
+    found += choice_findings(records, selection, trip_id)
+    found += told_findings(records, approved, trip_id)
+    if (rank := approved["data"]["rank"]) != text_messages.OPTION:
+        found.append(
+            f"option {rank} of proposal {proposal} of trip {trip_id} is approved, where the act's "
+            f"script chooses option {text_messages.OPTION}"
+        )
+    return found
+
+
+def answer_findings(records: Records, message: dict) -> list[str]:
+    """A message of Anna's answered by the front desk's words on its own channel."""
+    words = records.entries(ANNA_ID, kind="agent", channel=message["channel"])
+    if any(message["seq"] in row["answers"] for row in words):
+        return []
+    return [
+        f"no words of the front desk on the channel {message['channel']} answer message "
+        f"{message['seq']}"
+    ]
+
+
+def channel_findings(records: Records) -> list[str]:
+    """The channel of every entry of Anna's written by the Front Desk: a turn's entries stand on the
+    channel of the newest message answered by it, and a fact's record on the channel of the front
+    desk's words in the fact's workflow."""
+    rows = records.entries(ANNA_ID)
+    channels = {row["seq"]: row["channel"] for row in rows}
+    newest = {row["turn"]: max(row["answers"]) for row in rows if row.get("answers")}
+    replied = {row["correlation_id"]: row["channel"] for row in rows if row["kind"] == "agent"}
+    found, turns = [], set()
+    for row in rows:
+        turn, channel = row.get("turn"), row["channel"]
+        if turn in newest and turn not in turns and channel != channels[newest[turn]]:
+            turns.add(turn)
+            found.append(
+                f"the turn {turn} wrote on {channel}, where the newest message answered, "
+                f"{newest[turn]}, was written on {channels[newest[turn]]}"
+            )
+        if row.get("record_type") == "fact_received":
+            due = replied.get(row["correlation_id"])
+            if channel != due:
+                found.append(
+                    f"entry {row['seq']} tells a fact on the channel {channel}, where the reply of "
+                    f"its workflow stands on the channel {due}"
+                )
+    return found
+
+
+def form_findings(records: Records, proposal: dict, channel: Channel) -> list[str]:
+    """The record of a proposal in the form declared by its channel: its quoted parts, in their
+    order, are those of that form, and no other."""
+    form = FORMS[channel].records
+    due = quoted_parts(proposal["data"], form)
+    return [
+        f"the record of {proposal['type']} {proposal['id']} on the channel {channel} quotes "
+        f"{held}, where a {form} record quotes {due}"
+        for record in telling(records, proposal, channel)
+        if (held := [quoted(part["text"], part.get("wish")) for part in record["parts"] if part.get("quoted_from")]) != due  # fmt: skip
+    ]
+
+
+def quoted_parts(proposal: dict, form: str) -> list[str]:
+    """The quoted parts of a proposal's record, from the fact's own fields: each option's label, in
+    a full record its rationale and the likings not met by each fare, and the wishes given up; then
+    the label and the summary of each suggestion."""
+    due = []
+    for option in proposal["itineraries"]:
+        due.append(quoted(option["label"]))
+        if form == "full":
+            due.append(quoted(option["rationale"]))
+            due += [quoted(each, "not_met") for pick in option["picks"] for each in pick["fare"]["breaks"]]  # fmt: skip
+        due += [quoted(each["wish"]["words"], "not_met") for each in option["gives_up"]]
+    for each in proposal["suggestions"]:
+        due += [quoted(each["label"]), quoted(each["summary"])]
+    return due
+
+
+def quoted(text: str, wish: str | None = None) -> str:
+    """A quoted part as compared: a desk's text, or, for a wish, what the part's field says of it,
+    since code writes the names of the parties into its words."""
+    return on_one_line(text) if wish is None else f"a wish {wish}"
+
+
+def on_one_line(text: str) -> str:
+    """A desk's text as a quoted part holds it: its line breaks replaced by spaces."""
+    return " ".join(text.splitlines())
+
+
+CHECKS = {1: act_1, 2: act_2, 3: act_3, 4: act_4, 5: act_5}
 
 
 # --- what the scripted answers make every run show
@@ -275,7 +458,7 @@ class Trip:
     parties: list[str]
     items: list[tuple]
     budgets: list[tuple]
-    wishes: list[tuple]
+    wishes: list[tuple] = field(default_factory=list)  # as read by booking for a trip opened
 
 
 def stated(requirements: dict) -> tuple[list[str], list[tuple], list[tuple]]:
@@ -335,6 +518,21 @@ def scripted_trip_findings(records: Records, trip: dict, wanted: Trip) -> list[s
     return found
 
 
+def scripted_change_findings(change: dict, first: date) -> list[str]:
+    """The change as the scripted model states it."""
+    trip_id, wanted = change["data"]["trip_id"], act_5_trip(first)
+    names, items, budgets = stated(change["data"]["requirements"])
+    return [
+        f"the change of trip {trip_id} holds {what} {held}, where the scripted model sends {sent}"
+        for what, held, sent in (
+            ("parties", names, wanted.parties),
+            ("items", items, wanted.items),
+            ("budgets", budgets, wanted.budgets),
+        )
+        if held != sent
+    ]
+
+
 def scripted_findings(requests: dict) -> list[str]:
     """A request of a component with no rule to answer it: the scripted model refused it."""
     unanswered = requests["unanswered"]
@@ -378,6 +576,7 @@ CUSTOMER = "customer"  # the scripted customer's model: LLM_MODEL is openai/cust
 TRIPS = 20  # the trip ids a choice is scripted for: the store generates the id of Act 1's trip
 CHOSEN = (1, 2)  # the proposal and the rank chosen by the scripted customer of Act 1
 YES = "Yes, that is the one."
+CHANGED = 2  # the number of the proposal answering Act 5's change: Act 1 holds the first
 
 
 def act_1_message(first: date) -> str:
@@ -494,11 +693,36 @@ def act_2_trip(first: date) -> Trip:
     )
 
 
+def act_5_trip(first: date) -> Trip:
+    """Act 1's trip as Act 5's change leaves it: home a day later, and the stay until that day."""
+    (number, kind, parties, (out, _)), stay = act_1_trip(first).items
+    home = (first + 8 * DAY).isoformat()
+    city, check_in, _, rooms = stay[-1]
+    return Trip(
+        parties=["Anna"],
+        items=[
+            (number, kind, parties, [out, ("LIS", "NYC", home, None, None)]),
+            (*stay[:-1], (city, check_in, home, rooms)),
+        ],
+        budgets=act_1_trip(first).budgets,
+    )
+
+
 def customer_rules(opening: str, *answers: dict) -> list[dict]:
     """The scripted customer: its first message on the chat's opening, the answers given, and a
     wait on every other message of the agency."""
     first = calls(CUSTOMER, "send", {"text": opening}, last_contains=[customer.OPENING], times=None)  # fmt: skip
     return [*answers, first, calls(CUSTOMER, "wait", {}, times=None)]
+
+
+def two_options() -> list[dict]:
+    """The options proposed for Anna's trip in Acts 1 and 5: the first alternative of each item's
+    plan, and the second, each with its label and its rationale."""
+    return [
+        option([f"1-0{n}a", f"2-0{n}a"], f"The {nth} flights with the {nth} hotel")
+        | {"rationale": f"The {nth} choice of the plan for each item."}
+        for n, nth in enumerate(("first", "second"), 1)
+    ]
 
 
 def act_1_rules(first: date) -> list[dict]:
@@ -524,7 +748,7 @@ def act_1_rules(first: date) -> list[dict]:
         + planner()
         + [
             {**scoping(wish(RIVER, 2, by=[1], items=2)), "times": None},
-            {**presenting(option(["1-01a", "2-01a"], "first"), option(["1-02a", "2-02a"], "second")), "times": None},  # fmt: skip
+            {**presenting(*two_options()), "times": None},
         ]
     )
 
@@ -565,7 +789,69 @@ def act_4_rules(first: date) -> list[dict]:
     ]
 
 
-RULES = {1: act_1_rules, 2: act_2_rules, 3: act_3_rules, 4: act_4_rules}
+def act_5_rules(first: date) -> list[dict]:
+    """The Front Desk reads the trip named in Anna's text and replaces its flights and its stay,
+    each stated whole; answers her question in the chat; and restates and passes on her choice. The
+    trip is read from TripsView as the act's script reads it. Dates alone change, so the Booking
+    agent asks no model for a merge."""
+    trip = text_messages.trip_to_change(asyncio.run(trips_of(ANNA_ID)))
+    reference = trip["trip_reference"]
+    proposed = proposal_reference(trip["trip_id"], CHANGED)
+    fee = "The agency adds no fee of its own: an option costs the total shown with it."
+    return [
+        *read_then_change(
+            text_messages.change(trip),
+            reference,
+            operations=act_5_operations(trip, text_messages.home_a_day_later(trip)),
+            reason="Anna flies home a day later, and keeps the hotel until that day",
+            written_by=trip["parties"][0]["name"],
+        ),
+        *replies(),
+        on_message(text_messages.QUESTION, reply=fee),
+        on_message(text_messages.choice(proposed), "propose_selection", proposal_reference=proposed, rank=text_messages.OPTION),  # fmt: skip
+        on_message(text_messages.YES, "confirm_selection"),
+        *planner(),
+        {**presenting(*two_options()), "times": None},
+    ]
+
+
+def act_5_operations(trip: dict, home: date) -> list[dict]:
+    """The change of `change_trip`: the flights home and the end of the stay on the day given, every
+    other value as TripsView holds it."""
+    parties = [party["party"] for party in trip["parties"]]
+    wanted = {item["wanted"]["kind"]: (item["item"], item["wanted"]) for item in trip["items"]}
+    (flights, flown), (stay, stayed) = wanted["flights"], wanted["stay"]
+    journeys = [
+        {
+            "origin": journey["origin"],
+            "destination": journey["destination"],
+            "departure_date": journey["departure_date"],
+            "days_before": 0,
+            "days_after": 0,
+        }
+        for journey in flown["journeys"]
+    ]
+    journeys[-1]["departure_date"] = home.isoformat()
+    kept = {
+        "parties": parties,
+        "own_dates": [],
+        "city": stayed["city"],
+        "check_in": stayed["check_in"],
+        "check_out": home.isoformat(),
+        "check_in_days_before": 0,
+        "check_in_days_after": 0,
+        "check_out_days_before": 0,
+        "check_out_days_after": 0,
+        "rooms": stayed["rooms"],
+    }
+    flying = {"parties": parties, "journeys": journeys}
+    return [
+        {"replace": {"flights": {"number": flights, "one_booking": False, "with": flying}}},
+        {"replace": {"stay": {"number": stay, "with": kept}}},
+    ]
+
+
+RULES = {1: act_1_rules, 2: act_2_rules, 3: act_3_rules, 4: act_4_rules, 5: act_5_rules}
 
 
 def script_model(act: int) -> int:
@@ -606,9 +892,9 @@ def check(act: int) -> int:
 
 def main(arguments: list[str]) -> int:
     match arguments:
-        case ["script-model", act] if act in ("1", "2", "3", "4"):
+        case ["script-model", act] if act in ("1", "2", "3", "4", "5"):
             return script_model(int(act))
-        case ["check", act] if act in ("1", "2", "3", "4"):
+        case ["check", act] if act in ("1", "2", "3", "4", "5"):
             return check(int(act))
     print(__doc__, file=sys.stderr)
     return 2

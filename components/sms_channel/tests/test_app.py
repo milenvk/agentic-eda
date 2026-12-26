@@ -215,6 +215,22 @@ async def test_a_phones_messages_are_its_customers_entries_by_sms_alone_by_seq(c
     assert [segment[:4] for segment in words["segments"]] == ["1/2 ", "2/2 "]
 
 
+async def test_the_front_desks_words_hold_each_request_sent_by_the_turn_as_fields(client, stored):
+    """The fields behind the line of requests, so a reader of the route reads no text for them. A
+    turn sending nothing says so by an empty list; a record and a customer's text have no list."""
+    change = {"desk": "booking_desk", "request": "trip_change", "reference": "4SZLCW"}
+    await stored.message(1, "customer", "A day later, please.")
+    await stored.message(2, "agent", "Noted.", sent=[{**change, "event_id": "event-1"}])
+    await stored.message(3, "record", "joined", parts=[{"text": "The change, as sent."}])
+    await stored.message(4, "agent", "Which day?", sent=[])
+
+    answer = await client.get(f"/phones/{PHONE}/messages")
+
+    said, sending, record, asking = answer.json()["messages"]
+    assert (sending["sent"], asking["sent"]) == ([change], [])
+    assert "sent" not in said and "sent" not in record
+
+
 async def test_a_turns_calls_are_shown_on_no_route_and_sent_to_no_phone(
     client, subscribed, broker, stored, caplog
 ):

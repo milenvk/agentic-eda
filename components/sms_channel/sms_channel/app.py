@@ -37,7 +37,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import HTMLResponse, JSONResponse, Response
 from pydantic import AfterValidator, BaseModel
 from travel_agency.characters import Typed
-from travel_agency.conversation import read
+from travel_agency.conversation import SentItem, read, sent_of
 from travel_agency.event_types import SMS_CUSTOMER_SENT, SMS_FRONT_DESK_SENT
 from travel_agency.events.customer import Channel, SmsCustomerSent, SmsFrontDeskSent
 
@@ -111,12 +111,14 @@ NOT_REGISTERED = "This number is for registered Travel Agency customers only."
 
 class Entry(BaseModel):
     """An entry of the conversation by SMS: the customer's text whole, as the gateway hands it
-    over, or a text of the agency's, under its sender, in the segments sent."""
+    over, or a text of the agency's, under its sender, in the segments sent. The front desk's words
+    hold each request sent by their turn as fields too, an empty list where none was."""
 
     seq: int
     kind: str
     sender: str | None = None
     segments: list[str]
+    sent: list[SentItem] | None = None
 
 
 class Messages(BaseModel):
@@ -129,7 +131,8 @@ def entry(row: dict) -> Entry | None:
     if shown is None:
         return None
     split = segments(shown.text) if shown.sender else [shown.text]
-    return Entry(seq=row["seq"], kind=row["kind"], sender=shown.sender, segments=split)
+    sent = sent_of(row) if row["kind"] == "agent" else None
+    return Entry(seq=row["seq"], kind=row["kind"], sender=shown.sender, segments=split, sent=sent)
 
 
 async def front_desk_sent(event: WireEvent) -> None:

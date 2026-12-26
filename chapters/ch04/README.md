@@ -92,8 +92,9 @@ Where to read the code, in the chapter's order:
   [state_view.py](../../lib/agentic_eda/agentic_eda/state_view.py).
 - The acts: [customer.py](customer.py), the customer of Acts 1 and 2, with its two goals in
   [goals/](goals); [delivered_twice.py](delivered_twice.py);
-  [another_customers_trip.py](another_customers_trip.py); and
-  [web_chat.py](web_chat.py), the customer's side of the chat, shared by the four.
+  [another_customers_trip.py](another_customers_trip.py);
+  [text_messages.py](text_messages.py), Anna's phone beside her chat; and
+  [web_chat.py](web_chat.py), the customer's side of the chat, shared by the five acts.
 - [evals/README.md](../../components/front_desk/evals/README.md): how the Front Desk's turn is
   measured on a live model.
 
@@ -161,7 +162,8 @@ anything:
 
 ```sh
 docker compose --profile demo logs -f demo demo-parties demo-redelivered \
-    demo-other-trip chat-channel sms-channel front-desk booking-agent planner audit-consumer
+    demo-other-trip demo-texts chat-channel sms-channel front-desk booking-agent planner \
+    audit-consumer
 ```
 
 Wait for `BookingAgent is subscribed and waiting for events` and the same line from
@@ -179,7 +181,7 @@ context, such as `booking.*`: the compose file names the five contexts holding a
 in `AUDIT_CONTEXTS`, and the consumer records every event of each in `data/audit.log`.
 
 Each act's command, like `docker compose start`, also runs the preparation steps again: the
-Front Desk's for every act, and the Booking agent's for Act 4 as well. A second run of a step
+Front Desk's for every act, and the Booking agent's for Acts 4 and 5 as well. A second run of a step
 finds its tables and the two seeded customers in place, writes nothing, and logs `Anna Morales
 is customer 1 already`.
 
@@ -420,6 +422,107 @@ Observe in the watch terminal:
    marker under them, since the turn sent nothing. It waits five seconds more, and prints that
    no request of the workflow reached booking: nothing about Anna's trip was sent for David.
 
+## Act 5: one conversation on two channels
+
+Anna changes the trip of Act 1 by a text from her phone, and goes on in the web chat while the
+change is being planned. The Front Desk holds one conversation with her, and tells each outcome
+on the channel where it was asked for. Every message is fixed, its day counted from the trip, and
+no model of the script's own is asked. Run it after Act 1, since the script changes Anna's latest
+trip of her own with a flight home, a hotel, and an option approved:
+
+```sh
+docker compose --profile demo up -d --build --force-recreate demo-texts
+```
+
+Observe in the watch terminal. `demo-texts-1` prints the two screens at once: a line of the
+phone begins with `[phone]`, a line of the chat with `[chat]`, and an event of booking or a request
+for a plan is one line beginning with `[event]`, naming the message at the start of its
+workflow. The events'
+cards stand in the components' own lines.
+
+1. A text comes from a number of no customer. The SMS channel answers it at its webhook, `This
+   number is for registered Travel Agency customers only.`, and publishes nothing: `sms-channel-1`
+   logs one line and no card follows.
+2. Anna texts the change: her flight home a day later, and the hotel until that day.
+   `sms-channel-1` publishes `customer.SmsCustomerSent`, keyed by her customer id as a chat message
+   is, and `front-desk-1` stores it and answers it in the same two activations. The turn reads the
+   trip, sends `booking.TripChangeRequested`, and replies by SMS, announced by
+   `customer.SmsFrontDeskSent`. The record of what was sent follows as a text of its own, in full
+   and so in several segments, since Anna corrects the change from it, and `sms-channel-1` logs
+   each segment as it sends it. The reply on the scripted model, with the marker of the request
+   below the front desk's words:
+
+   ```text
+   [phone] Travel Agency front desk:
+   [phone]   Thank you. The answer follows in a later message.
+   [phone]   --
+   [phone]   Sent: a change of trip 4SZLCW (booking desk)
+   ```
+
+3. With the change being planned, Anna asks in the chat whether the agency adds a fee of its
+   own. The turn answers the newest message where it was written, so the reply comes in the
+   chat, and the phone shows nothing of the question.
+4. `booking-agent-1` publishes `booking.ProposalReady` in the workflow of the text, by its
+   correlation id. The Front Desk looks up its own reply in that workflow, finds it on SMS, and
+   tells the proposal there, though Anna's latest message was in the chat. The form of SMS is
+   brief: each option has its total and its label, with each wish given up by the option as a
+   whole and each soft limit passed, and its rationale, its picks (with the wishes not met by
+   each) and the validity of its prices are left out. Beside it the script prints the trip's
+   earlier proposal, told in full in the chat in
+   Act 1. From one run on the scripted model, the first option of each:
+
+   ```text
+   [phone] Travel Agency records, in 2 segments:
+   [phone]   1/2 Proposal 4SZLCW-2 is ready, with 2 options.
+   [phone]
+   [phone]   Option 1: 1,205.37 USD.
+   [phone]   From the booking desk:
+   [phone]   "The first flights with the first hotel"
+   ```
+
+   ```text
+   [chat]  The agency's record:
+   [chat]    Proposal 4SZLCW-1 is ready, with 2 options.
+   [chat]
+   [chat]    Option 1: 1,070.84 USD.
+   [chat]    From the booking desk:
+   [chat]      "The first flights with the first hotel"
+   [chat]      "The first choice of the plan for each item."
+   [chat]      - item 1: flights for 577.83 USD: EWR 23 May 21:15 UTC to LIS 24 May 04:03 UTC, nonstop (LP962); LIS 30 May 08:15 UTC to EWR 30 May 16:00 UTC, nonstop (LP781)
+   [chat]      - item 2: Bairro Alto Nights, 3 stars, in LIS from 24 May 2027 to 30 May 2027, 1 double room, ADVANCE (no refund once booked), 493.01 USD
+   [chat]      Prices held until 26 December 2026 at 08:12 UTC.
+   ```
+
+   Steps 3 and 4 run side by side, so the two may cross: the proposal may reach the phone before
+   the answer reaches the chat. Each still comes on its own channel, and the script waits for both.
+5. Anna names an option of that proposal in the chat, where she never saw it: the conversation is
+   one, so the Front Desk knows the proposal told by SMS. The record restating the option
+   stands in the chat in full, with every pick, since her yes commits her to it. The yes passes it
+   on, and `booking.ItineraryApproved`, in the workflow of the yes, is told in the chat.
+   `demo-texts-1` prints where each outcome was told, and a green ✔ where each came on the channel
+   where it was asked for:
+
+   ```text
+   Told on the phone: the reply to Anna's text, the change's proposal.
+   Told in the chat: the answer to her question, the approval.
+   The text of +14155550199 left no event.
+   ✔ One conversation on two channels: each outcome came where it was asked for.
+   ```
+
+What differs from run to run on a live model: the wording of the replies, the number of segments,
+the options and their prices. The act stops, saying what is missing: at once, where the Front Desk
+asks a question in place of sending the change (`The act stops: the front desk sent no change of
+the trip`) or the Booking agent answers the change with a question in place of a proposal, and
+otherwise where an answer does not come in time. Where it stops with the change already sent,
+the trip is open
+again with no option approved: approve one in the chat, or run Act 1 again, before the next run. A
+second run of the act moves the flight home by one more day, and prints no earlier proposal, since
+its reader of the broker resumes where the first run stopped.
+
+To see the same entries as a customer does, open the mock handset at `http://localhost:8003/feed`
+beside the chat page at `http://localhost:8000`
+([A conversation by SMS](#a-conversation-by-sms)).
+
 ## A conversation by hand
 
 Open `http://localhost:8000` in a browser to write as Anna, and
@@ -503,7 +606,7 @@ SMS, while the chat keeps the first one (a change sent before the first proposal
 confirmed in the chat while it is still held (any later entry of the agency ends it): the
 pending selection is the customer's, not the channel's. Two effects are visible on the chat
 page. Where a chat message is answered by a turn whose newest message is an SMS, the page shows
-no reply to it, and its typing line stays on until the next entry of the chat. And where a
+no reply to it, and its typing line stays on until the agency's next entry on the chat. And where a
 choice restated in the chat is passed on or ended by a text, the page keeps showing its
 question, and a later yes there finds nothing waiting.
 
@@ -526,7 +629,9 @@ about a quarter of a cent an item. On 2026-12-19, five runs of each conversation
 model: Act 1 reached its end in 5 of 5 runs, in 49 seconds and 4 messages at the median, about
 4.43 cents a run; Act 2 in 5 of 5 runs, in 65 seconds and 2 messages at the median, about 3.12
 cents a run, the customer's own model calls among them. These runs of the acts were made before the
-prompt named the channel of a reply and its form. The cents of a run
+prompt named the channel of a reply and its form. Act 5 ran once on the model, on 2026-12-26, and
+reached its end in under a minute. Its cost was not counted: from the costs above, its four turns of
+the Front Desk, one proposing turn and two items planned come to about 4 cents. The cents of a run
 are an estimate from the measured cost of each turn. The Front Desk's model hands the provider's
 token count of each request to PydanticAI, which sums them over the turn, and the evaluation reads
 that sum; the running stack stores and logs no token count. Chapter 11 weighs cost and time against
@@ -562,6 +667,10 @@ each other.
   proposal may come in the chat. Where the earlier request had no reply of the Front Desk, as for
   a trip opened by a script, that proposal is told on no channel, and the customer hears of it by
   asking.
+- **The SMS channel sends to no phone.** No SMS gateway stands behind it: a line of its log is the
+  send. It also counts 160 characters a segment whatever the characters are, where a real gateway
+  counts fewer for a text holding a character outside the phone's basic alphabet (an accented
+  letter of a hotel's name may be one), and for each segment of a longer text.
 - **The length of a reply by SMS is the model's to keep.** The 480 characters are an instruction in
   the prompt, for the model's own words alone. A longer reply is sent whole, in more segments, since
   a cut could remove a question or a refusal, and no code checks that a short reply asks for
@@ -761,12 +870,13 @@ write the audit record to another directory, set `AUDIT_DIR` in the shell before
 
 ## The whole demo in one command
 
-`demos.sh` runs the four acts from start to end, with the commands given above, and checks that
+`demos.sh` runs the five acts from start to end, with the commands given above, and checks that
 each act ends as described: it reads the audit record, the entries stored by the Front Desk,
 and the scripted model's record of requests, not the stream. A scripted model takes the place
 of every model, the customer's of Acts 1 and 2 among them, so the script needs no `.env` and no
-key, and every run has the same outcome: Anna's trip and choice, Anna and David's trip, and
-every answer of the agency follow the rules loaded before each act. The script runs as a
+key, and every run has the same outcome: Anna's trip and choice, Anna and David's trip, Anna's
+change by SMS, and every answer of the agency follow the rules loaded before each act. The script
+runs as a
 Compose project of its own, `ch04-demos`, with no host port, so a demo started by hand keeps
 running beside it. Its audit record is written to a temporary directory, never to `data/`, and
 it removes its own database at the start, so every run begins with no trip and no message.
@@ -779,7 +889,12 @@ Once the images are built, a run takes two to three and a half minutes:
 With `--real`, the same acts run on the models of your `.env`, at their cost and pace. The
 checks then ask only for each act's end as described (the trip opened, the proposal told, the
 choice approved, the message stored and answered once, nothing sent for another customer's
-trip), since the wording, the options and the amounts are the model's own:
+trip, the change's proposal told in brief by SMS and the choice approved in the chat), since
+the wording, the options and the amounts are the model's own. The messages of Act 5 are fixed, so
+its check also asks for the dates and the option stated by them, and the act needs the model to
+act on a fixed message: where the Front Desk answers the text with a question in place of sending
+the change, the act stops, and the script ends with exit code 1. No fault of the system is shown
+by such a stop, and a new run may pass:
 
 ```sh
 ./demos.sh --real
@@ -799,7 +914,8 @@ stores, with a scripted model: each tool, the pending selection over every seque
 two selection tools in a turn and of turns, facts and failures across turns, the requests
 composed, the facts told, and a turn at its limit. The chapter's own suite tests the
 compose files and the demo's scripts, the customer's loop among them with a stand-in for its
-model and for the chat channel, in its four endings.
+model and for the chat channel, in its four endings, and Act 5 with a stand-in for each channel,
+its answer and its proposal in either order.
 
 The application gate walks the scenarios of the design on this chapter's stack, the latest
 one: the chapter's components in their own images on Kafka and PostgreSQL, with a scripted
@@ -819,7 +935,8 @@ split by the tool into two flights items, both planned; what happens around a tu
 message stored before its turn's model is asked, a message delivered twice, and the answers of
 the two components not built yet; a backlog of messages published while the Front Desk is
 stopped, answered by one turn; a change refused as stale; and a turn failing until a model
-answers. After each phase it checks that no message and no fact was lost or told twice.
+answers. After each phase it checks that no message and no fact was lost or told twice,
+and that each entry stands on its channel.
 
 ## Troubleshooting
 
@@ -837,8 +954,9 @@ answers. After each phase it checks that no message and no fact was lost or told
   docker compose --profile demo --profile dashboard down
   docker volume rm ch04_postgres-data
   ```
-- **An act stops at its time limit.** The act prints where it stopped: the messages sent, the
-  trip and proposals of the run, and the agency's last message. Look at the `front-desk-1` and
+- **An act stops at its time limit.** Acts 1 and 2 print where they stopped: the messages
+  sent, the trip and proposals of the run, and the agency's last message. Acts 3 to 5 print what
+  is missing. Look at the `front-desk-1` and
   `booking-agent-1` lines in the stream. An act started before the six subscribed lines, and
   a slow model, both end so; the agents go on, and the audit record holds the rest.
 - **An act stops at its cap of twelve messages.** The customer's model kept writing without

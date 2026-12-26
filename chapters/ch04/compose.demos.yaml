@@ -158,7 +158,7 @@ services:
       scripted-llm:
         condition: service_healthy
 
-  # Acts 3 and 4: fixed messages, with no model of their own.
+  # Acts 3, 4 and 5: fixed messages, with no model of their own.
   demo-redelivered:
     extends:
       file: compose.yaml
@@ -168,3 +168,8 @@ services:
     extends:
       file: compose.yaml
       service: demo-other-trip
+
+  demo-texts:
+    extends:
+      file: compose.yaml
+      service: demo-texts

@@ -1,4 +1,4 @@
-"""A customer at the web chat, as the demo's four acts play one: the chat channel's routes and
+"""A customer at the web chat, as the demo's five acts play one: the chat channel's routes and
 socket, and the events of the customer's workflows read through the port.
 
 A message is posted over HTTP under a `client_msg_id` generated for it in this run, holding the
@@ -21,10 +21,12 @@ indented line, and any other character in its escaped form, so no character of t
 cursor, brings a line back to column 0 or reorders a line, and none is hidden.
 
 The scripts read the events of their workflows through the port, as Chapter 3's scripts do,
-from the start of the broker's history for a new reader, and keep only those holding the id of
-a message posted in this run. Every such event is shown as a card, and a request for a trip and
+from the start of the broker's history for a new reader, and show and act on those holding the id of
+a message posted in this run; Act 5 also finds among the others the trip's earlier proposal. Every
+event of the run is shown as a card, and a request for a trip and
 the trip opened are also shown as booking read them: the parties, the customer's own words and
-who wrote them, and the list of wishes.
+who wrote them, and the list of wishes. Act 5, showing two screens, gives `Heard` a showing of its
+own.
 """
 
 import asyncio
@@ -48,12 +50,14 @@ TRIPS_VIEW = os.environ.get("TRIPS_VIEW_URL", "http://trips-view:8000")
 ANNA, DAVID = "anna", "david"
 CUSTOMER_IDS = {ANNA: 1, DAVID: 2}
 
-# The events read: the customer's messages and the Front Desk's, booking's requests and facts,
-# and planning's requests, each of a workflow of this run.
+# The events read: the customer's messages and the Front Desk's on both channels, booking's
+# requests and facts, and planning's requests.
 HEARD = [
     types.CHAT_CUSTOMER_SENT,
+    types.SMS_CUSTOMER_SENT,
     types.MESSAGE_RECEIVED,
     types.CHAT_FRONT_DESK_SENT,
+    types.SMS_FRONT_DESK_SENT,
     types.TRIP_REQUESTED,
     types.TRIP_CHANGE_REQUESTED,
     types.OPTION_SELECTION_REQUESTED,
@@ -258,9 +262,11 @@ async def trips_of(customer_id: int) -> list[dict]:
 
 class Heard:
     """The events read through the port, and among them those of this run's workflows: each event
-    holding, as its correlation id, the id of a message posted in this run."""
+    holding, as its correlation id, the id of a message posted in this run. Each of those is
+    handed to `showing`, a card where the script names no other."""
 
     def __init__(self) -> None:
+        self.showing: Callable[[WireEvent], None] = show
         self.events: list[WireEvent] = []
         self.workflows: list[str] = []
         self._news = asyncio.Event()
@@ -272,7 +278,7 @@ class Heard:
     async def _receive(self, event: WireEvent) -> None:
         self.events.append(event)
         if workflow(event) in self.workflows:
-            show(event)
+            self.showing(event)
         self._news.set()
 
     def started(self, id: str) -> None:
@@ -281,7 +287,7 @@ class Heard:
         self.workflows.append(id)
         for event in self.events:
             if workflow(event) == id:
-                show(event)
+                self.showing(event)
         self._news.set()
 
     def of_run(self, *wanted: str) -> list[WireEvent]:

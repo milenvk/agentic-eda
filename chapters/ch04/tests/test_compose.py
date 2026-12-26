@@ -8,9 +8,9 @@
 - The audit consumer's contexts are one list, each name a context of the event types. A later
   chapter adding a context keeps these properties.
 - Every suite of `compose.tests.yaml` runs in `test.sh`.
-- The demo's four acts are one-shot services of the `demo` profile in the Python image. The
+- The demo's five acts are one-shot services of the `demo` profile in the Python image. The
   customer of Acts 1 and 2 reads the reader's model from `.env` as the agents do, and LiteLLM
-  asks the network for nothing at import, there and in the chapter's own tests; the two fixed
+  asks the network for nothing at import, there and in the chapter's own tests; the three fixed
   acts read no `.env`.
 - The event dashboard runs behind its profile, its port published on this machine only, on the
   audit consumer's contexts; every service opening the broker reports each event received,
@@ -173,13 +173,14 @@ def test_every_suite_of_the_tests_file_runs_in_the_test_script():
     assert listed == tests
 
 
-# The demo's four acts, each a service of its own under the `demo` profile: the customer of
-# Acts 1 and 2 with its goal, and the two fixed acts.
+# The demo's five acts, each a service of its own under the `demo` profile: the customer of
+# Acts 1 and 2 with its goal, and the three fixed acts.
 ACTS = {
     "demo": ["python", "customer.py", "a_trip_in_one_chat"],
     "demo-parties": ["python", "customer.py", "two_parties"],
     "demo-redelivered": ["python", "delivered_twice.py"],
     "demo-other-trip": ["python", "another_customers_trip.py"],
+    "demo-texts": ["python", "text_messages.py"],
 }
 CUSTOMERS = ("demo", "demo-parties")  # the two acts whose customer asks a model
 # LiteLLM's two tables read from its package, so that an import asks the network for nothing.
@@ -229,11 +230,13 @@ def test_the_fixed_acts_read_no_env_and_name_no_model():
         assert "env_file" not in act, name
         assert not (READERS_SETTINGS | MODEL_SETTINGS) & set(act["environment"]), name
         assert not {"ollama", "ollama-gpu"} & set(act["depends_on"]), name
-    # Act 4 reads Anna's trips from TripsView.
-    assert services["demo-other-trip"]["environment"]["TRIPS_VIEW_URL"] == "http://trips-view:8000"
-    assert services["demo-other-trip"]["depends_on"]["trips-view"] == {
-        "condition": "service_healthy"
-    }
+    # Acts 4 and 5 read Anna's trips from TripsView, and Act 5 plays her phone at the SMS channel.
+    healthy = {"condition": "service_healthy"}
+    for name in ("demo-other-trip", "demo-texts"):
+        assert services[name]["environment"]["TRIPS_VIEW_URL"] == "http://trips-view:8000", name
+        assert services[name]["depends_on"]["trips-view"] == healthy, name
+    assert services["demo-texts"]["environment"]["SMS_CHANNEL_URL"] == "http://sms-channel:8000"
+    assert services["demo-texts"]["depends_on"]["sms-channel"] == healthy
 
 
 def test_the_chapters_own_tests_import_litellm_with_no_network():

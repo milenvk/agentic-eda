@@ -200,8 +200,9 @@ customer, writing booking's requests and printing what booking publishes; `ChatC
    the trip and its proposals from `TripsView` (ch 5). The Booking agent never reads a `customer.*`
    type; from ch 8, when it publishes `ProposalReady`, it schedules `booking.CustomerFollowUpDue`
    (and `booking.PlanningTimedOut` when it publishes a `PlanRequested`), and nudges via
-   `booking.FollowUpRequested` (`SmsFrontDeskSent`) if no request comes. In ch 1 and 2 the demo
-   script receives `PlanProposed` and prints the alternatives; in ch 3 it receives `ProposalReady`.
+   `booking.FollowUpRequested` (`SmsFrontDeskSent` and `EmailFrontDeskSent`) if no request comes.
+   In ch 1 and 2 the demo script receives `PlanProposed` and prints the alternatives; in ch 3 it
+   receives `ProposalReady`.
 7. **The customer chooses** [3]. Every action is a typed request in booking's published
    language, and the Booking agent reads the customer's own words only as the `preferences`
    of a request or a change, and a rejection's reason. In chat, email, or
@@ -225,7 +226,8 @@ customer, writing booking's requests and printing what booking publishes; `ChatC
    its plans and reacts to none of booking's facts. A question has no cap:
    `booking.ClarificationRequested` is asked as often as the trip needs, and
    `booking.HandoffRequested` (ch 8) comes from policy escalation only (W4). `FrontDesk`
-   confirms `"selection is recorded"` on `ItineraryApproved`. The Trip answers each request
+   confirms `"selection is recorded"` on `ItineraryApproved`, on the originating channel, with a
+   copy by email from ch 5 as in step 6. The Trip answers each request
    in code, after two guards (the requester is the trip's customer, and the trip is not
    approved, except for a change, which reopens an approved trip);
    every refusal of its own, the guards included, is `booking.TripActionRefused`
@@ -452,7 +454,7 @@ Booking agent never reads a `customer.*` type, and the Planner reads none of boo
 | 7'. No reply in time
 | `booking.CustomerFollowUpDue`, then `booking.FollowUpRequested`
 | `EventScheduler` (scheduled when `ProposalReady` is published); Booking agent
-| Booking agent; `FrontDesk` (`SmsFrontDeskSent`)
+| Booking agent; `FrontDesk` (`SmsFrontDeskSent` + `EmailFrontDeskSent`)
 | trip
 | 8
 
@@ -899,7 +901,8 @@ and `EmailFrontDeskSent`; a disruptive advisory can open the W5 compensation pat
 is stateless: it publishes a detection and never a trip fact. The Booking agent's planning
 timeout (`booking.PlanningTimedOut`) and follow-up nudge share the mechanism:
 `booking.CustomerFollowUpDue`, scheduled when `ProposalReady` is published, triggers
-`booking.FollowUpRequested` (`SmsFrontDeskSent`) if no `OptionSelectionRequested`, `ProposalRejectionRequested`, or
+`booking.FollowUpRequested` (`SmsFrontDeskSent` and `EmailFrontDeskSent`) if no
+`OptionSelectionRequested`, `ProposalRejectionRequested`, or
 `TripChangeRequested` has arrived. `booking.PlanningTimedOut`, scheduled when a
 `PlanRequested` is published, fires when that request receives no `PlanProposed` in time, and
 the Booking agent then asks the customer with `booking.ClarificationRequested` under the
@@ -918,7 +921,8 @@ anticorruption layer at the vendor's boundary, strips the internal `customer_id`
 Support Desk AaaS sim over HTTP with a deterministic edge prompt, and publishes
 `support.SupportTicketResolved` with the vendor's `resolution` as untrusted text. `FrontDesk`
 consumes that fact from the `support` topic and delivers the
-resolution on the originating channel. No trip fact is written: support is a context of its
+resolution on the originating channel (plus an `EmailFrontDeskSent` durable copy when
+`EMAIL_OUTREACH_ENABLED=1` in ch 5+). No trip fact is written: support is a context of its
 own.
 
 Tentatively from ch 8, a semantic router in the support context reads
@@ -1080,7 +1084,7 @@ Conventions:
 | ApprovalTimedOut | EventScheduler, relaying for the Booking agent | Booking agent (escalation) | ch 8
 | PlanningTimedOut | EventScheduler, relaying for the Booking agent when a `PlanRequested` receives no `PlanProposed` in time | Booking agent (emits `ClarificationRequested` with the cause `nothing found`, naming the items whose request was not answered, the question giving the reason that the planner did not answer in time) | ch 8
 | CustomerFollowUpDue | EventScheduler, relaying for the Booking agent, scheduled when the Booking agent publishes `ProposalReady` | Booking agent (emits `FollowUpRequested` if still awaiting reply) | ch 8
-| FollowUpRequested | Booking agent, on `CustomerFollowUpDue` when the proposal still awaits a customer decision | Front Desk (`SmsFrontDeskSent`), audit | ch 8
+| FollowUpRequested | Booking agent, on `CustomerFollowUpDue` when the proposal still awaits a customer decision | Front Desk (`SmsFrontDeskSent` + `EmailFrontDeskSent`), audit | ch 8
 | HandoffRequested | Booking agent, when policy escalation hands the trip to a human agent (W4) | Approval console, Front Desk, audit | ch 8
 | DisruptionAlerted | Booking agent, recording a `servicing.TravelRiskDetected` warning on an active trip | Front Desk (`SmsFrontDeskSent` + `EmailFrontDeskSent`), Observer, audit | ch 8
 | TripConfirmed | Booking agent, repeating the 6-character trip reference (`status = "confirmed"`) | Front Desk, Observer, audit | ch 8

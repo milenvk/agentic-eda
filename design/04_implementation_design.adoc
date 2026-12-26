@@ -99,8 +99,9 @@ declaration stands beside the three rules: the form of each channel (`FORMS`, in
 `travel_agency.events.customer`), the most characters of the model's words in a turn and whether the
 record of a fact is written in full or in brief. It describes a channel and is read by the Front
 Desk, and neither imports the other, so it stands with the contracts shared by both
-(`06_customer_relations.adoc`, Channel Forms). Everything a component needs only for itself lives in
-that component's directory: its aggregate and the aggregate's operations (the Booking agent's Trip,
+(`06_customer_relations.adoc`, Channel Forms). Whatever is needed by one component alone is located
+in that component's directory: its aggregate and the aggregate's operations (the Booking agent's
+Trip,
 in `components/booking_agent/booking_agent/trip.py`), its prompts, its graph or agent tree, its
 tools, its supplier clients, its store schema. The test: would another component have to import this
 module to exchange events with this one? If yes it is shared; if no it is the component's, and
@@ -3336,7 +3337,9 @@ says the same for an Ollama on the host.
   an "Observe" that says which component prints what in the watch stream and what it proves.
   Demo scripts narrate events, not model output: every publish and receive is printed as an
   event card via `agentic_eda.console` (id, type, source, the other attributes, data), with long
-  values truncated; the full facts are on the audit record. The ch 1 minimal Planner holds
+  values truncated; the full facts are on the audit record. Chapter 4's fifth act prints a phone's
+  screen and a chat's beside each other, so there an event of booking or a request for a
+  plan is one line, its card standing in the components' own lines. The ch 1 minimal Planner holds
   every reply until the 45-second mark (`PLANNING_SECONDS`; the chapter's stated inference
   time), so the durability act's kill window does not depend on the reader's model speed.
   Components get the same narration for free: the Kafka adapter logs a card for every event
@@ -3349,7 +3352,8 @@ says the same for an Ollama on the host.
   dynamic option rankings, and foreshadowing ch 12's user-simulator evaluation pattern), while
   traffic-spike, replay, and fault-injection acts send deterministic pre-seeded inputs so local Ollama
   runs never spend inference budget generating load (`FrontDesk` itself is headless on
-  `EventBroker` with zero customer HTTP routes).
+  `EventBroker` with zero customer HTTP routes). Chapter 4's fifth act sends fixed messages to
+  `ChatChannel` and to `SmsChannel`'s webhook, and reads the phone's texts from its route.
 * `compose/`: one fragment **per shared infrastructure service** (`kafka.yaml`, `ollama.yaml`;
   `postgres.yaml` from ch 3; `mailpit.yaml` and `proxy.yaml` from ch 5; `minio.yaml` from ch 6,
   and so on). A chapter's `compose.yaml` uses `include:`

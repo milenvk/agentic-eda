@@ -203,7 +203,8 @@ chapter: a chapter's demonstration may follow a part of one, and this table says
   per-context `STATE_STORE_SCHEMA` isolation (`booking` vs
   `customer`); no flag, prompt, or operation on `BookingAgent`, whose Trip answers the typed
   requests of `FrontDesk` with its own guards and refusals of ch 3; the multi-turn chat path
-  end to end, in four acts, every act on dates counted from today, at least 21 weeks ahead
+  end to end, and one conversation on two channels, in five acts, every act on dates counted
+  from today, at least 21 weeks ahead
   and on the same days of the week, as are the dates of the gates
 | Headless conversational agent behind thin channel adapters (PydanticAI `FrontDesk` separated
   from `ChatChannel` and `SmsChannel`, one conversation per customer across the two, the model's
@@ -377,8 +378,8 @@ chapter: a chapter's demonstration may follow a part of one, and this table says
   (the Front Desk's message stored and left unanswered by a lost
   `customer.MessageReceived` as its example),
   `PlanningTimedOut`, the 48-hour approval timeout, the follow-up nudge scheduled from
-  `ProposalReady` (`CustomerFollowUpDue` to `FollowUpRequested`, delivered over SMS by
-  `FrontDesk`), `DisruptionAlerted` (delivered over SMS and Email by `FrontDesk`),
+  `ProposalReady` (`CustomerFollowUpDue` to `FollowUpRequested`, delivered over SMS and
+  Email by `FrontDesk`), `DisruptionAlerted` (delivered over SMS and Email by `FrontDesk`),
   `TripConfirmed` outreach on `FrontDesk`, and corporate affiliation on `Customer`; the rate barrier's
   straggler timeout (the stay reserved at the list rate); a negotiation durable across a slow counter
 | Durable state machines, the aggregate as intent-named operations, agentic outbox,

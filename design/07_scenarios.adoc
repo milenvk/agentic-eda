@@ -286,8 +286,8 @@ it by reading the trip from `TripsView` (`06`, `WebPortal`; Outbound Channel Rou
 
 *What a test checks:* each entry by SMS longer than 160 characters in numbered segments, the
 model's words from the front desk's sender with the change's marker appended from its `sent` item;
-the first proposal told in the chat with the picks of its options, and the second by SMS with its
-options and no pick; no event for the refused and dropped mail; one
+the first proposal told in the chat with the picks of its options, and the second, where it is
+published, by SMS with its options and no pick; no event for the refused and dropped mail; one
 `booking.OptionSelectionRequested`, sent only after Anna's confirming mail and naming the proposal
 of the subject's reference; one `booking.ItineraryApproved` naming `SGS8YK-1`, with revision 1 in
 force; and no event lost or duplicated, whether or not the two activations met. `SGS8YK-2` is
@@ -394,7 +394,8 @@ before the stay.
   scoping turn before the plan requests and the proposing turn after the answers: trip 5 is
   `GKVL2S`, and its first proposal `GKVL2S-1`. David selects an option by naming its reference
   and confirms it in his next message, and the Booking agent commits
-  `booking.ItineraryApproved` (`02`, W1 step 7).
+  `booking.ItineraryApproved`, told in the chat and by email (`02`, W1 step 7; `06`, Outbound
+  Channel Routing Matrix).
 . *The Policy Gate checks the approval.* On `booking.ItineraryApproved` it reads the client's
   rules and publishes `policy.PolicyViolationDetected` (key: trip 5) (`02`, W4).
 . *The Booking agent waits durably.* It saves the status `awaiting policy approval` and writes

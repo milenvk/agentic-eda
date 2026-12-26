@@ -342,7 +342,7 @@ code, the link rule aside, and a caller composing requirements does so with code
 that the agents stay independent: the Front Desk reads the link rule from the library, to refuse
 before sending a stay stating a window of its own at an end tied to a journey, and imports
 nothing of the Booking agent. The event envelope is not in it: the envelope is the library's
-(`lib/agentic_eda`), which no context owns and any business could use. Every cross-context
+(`lib/agentic_eda`), owned by no context and usable by any business. Every cross-context
 reference is by id; no context holds a copy of another's aggregate.
 
 ==== The Trip of Items

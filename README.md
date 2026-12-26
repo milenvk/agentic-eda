@@ -37,7 +37,8 @@ Everything lives on `main`, organized so the whole book's code is visible at a g
   `lib/agentic_eda/integration.sh`, runs its mechanisms in a small bank built on the library
   alone, as two replicas on Kafka and PostgreSQL, with no model.
 - **`lib/travel_agency/`**: the application's shared code, holding the event-type constants,
-  the event catalog as code with its shared value objects, the channels' one reading of the
+  the event catalog as code with its shared value objects, the form of each channel, the
+  channels' one reading of the
   Front Desk's entries, and the few rules read by several components, such as the characters
   allowed in a customer's message.
 - **`lib/supplier_world/`**: the one seeded world the supplier simulators share (cities,

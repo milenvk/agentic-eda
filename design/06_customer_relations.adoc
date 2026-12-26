@@ -349,7 +349,9 @@ SMS does, and the chapter's README explains those lines.
     customer) and returns the customer's latest stored entries by SMS,
     `StateView(table="messages").find(customer_id=customer_id, channel="sms", last=last)`,
     ordered by `seq`, each as `{seq, kind, sender, segments}`: a text of the agency under its
-    sender, in the segments sent, and the customer's own text whole, with no sender. A row of
+    sender, in the segments sent, and the customer's own text whole, with no sender. The front
+    desk's words hold `sent` too, the desk, the request and the reference of each request sent by
+    their turn, so a reader of the route takes no request from a text. A row of
     the kind `run` is counted by `last` and left out. The rows are read on every request, so
     every replica serves the same texts and none keeps them in memory.
   - `GET /feed?phone=...`: The Mock SMS Feed, a plain HTML page standing in for a handset, over
@@ -526,7 +528,8 @@ unanswered so `Activator` raises `NoAnswer`/`RejectedAnswer` for redelivery).
   2. *Handling.* The activation of `MessageReceived` reads the customer's stored messages
      (`StateView(table="messages").find(customer_id=..., last=...)`), runs the model turn, and
      stores the turn's entries, each a `Message` with the next `seq`: first the turn's records
-     (a choice sent, a choice awaiting, or the turn failed), then the turn's calls in one `run`
+     (a choice sent, a choice ended, a choice awaiting, or the turn failed), then the turn's
+     calls in one `run`
      entry, hidden from the customer, followed by the model's words as an `agent` entry holding
      the fields of each request sent, and last the record of what was sent for each new trip
      and each change staged by the turn (`FrontDesk` Tool Contracts, Records, and the Fields of
@@ -2574,7 +2577,8 @@ Which Proposal a Reply Names, above.
     choice awaiting, and the pending selection is that option, with the record's `seq` as its
     `restatement_seq`. The record restates the option from `TripsView` (the proposal
     reference, the option's picks, each under its item's number, what each pick breaks, its
-    total, the wishes given up, and each soft limit passed with its amounts, its budget named
+    total, the validity of its prices, the wishes given up, and each soft limit passed with its
+    amounts, its budget named
     from the limit's own coverage as the proposal's message names it: Outbound Channel Routing
     Matrix, What a proposal or a question tells), in full on every channel, since the customer
     commits to every pick and every date of it. It ends in the ask: one part of code's own, joined
@@ -2804,7 +2808,7 @@ stands on one channel and the others would be read by nobody.
 
 | Around the text, written by the channel's code
 | none
-| numbered segments of 160 characters
+| segments of up to 160 characters, numbered where there is more than one
 | a subject, a greeting by the customer's name, and the agency's signature
 
 | A wish not met
@@ -2878,7 +2882,7 @@ entries stands on one channel. Three rules name it:
   customer wrote last. What it leaves: a waiting message of another channel gets no entry on its own
   channel, so where a chat message is answered by a turn whose newest message is an SMS, the
   chat shows no reply to it, and the typing line of the chat page, cleared by an entry of the
-  chat, stays on until one comes.
+  agency on the chat, stays on until one comes.
 * **An outcome follows the reply.** A fact is told on the channel of the Front Desk's own reply
   in the fact's workflow, its originating channel, whatever the channel of the customer's later
   messages. What it leaves: a proposal waiting for plans is published by the activation
@@ -2964,8 +2968,9 @@ matrix are the facts as their owning contexts publish them.
   alone is told by the limits passed, as above. An option's notes (what its picks break, the
   wishes given up, the limits passed, and what it trades) belong to that option alone, and a
   reply never tells them of another option.
-  The restatement of a selection tells its picks, its wishes given up and its limits passed as
-  the full record does, on every channel (Confirming a Selection, above). An item is named by its
+  The restatement of a selection tells its picks, its wishes given up, its limits passed and the
+  validity of its prices as the full record does, on every channel (Confirming a Selection,
+  above). An item is named by its
   number in these texts, so the Booking agent's own texts naming an item by number (a
   suggestion's label and summary, a refusal's reason) read against the picks shown, and two
   stays in one city are told apart. What it leaves: a question, a refusal and a proposal told in
@@ -2984,15 +2989,19 @@ matrix are the facts as their owning contexts publish them.
   `CarReserved`), and a trip confirmed is Chapter 8's (`TripConfirmed`).
 
 * **When the originating channel is `"chat"`, `"sms"`, or, from Chapter 5, `"email"`:**
-  1. *Originating channel only:* a turn's entries (its records and the model's words),
-     `TripCreated`, `SuggestionPackReady`, `ClarificationRequested`, `ItineraryApproved`,
+  1. *A step of the conversation, on the originating channel only:* a turn's entries (its records
+     and the model's words), `TripCreated`, `SuggestionPackReady`, `ClarificationRequested`,
      `TripActionRefused`, `TripRequestRejected`, and Chapter 7 `ReservationFailed` and
      `CarRentalUnavailable`.
-  2. *Originating channel plus `EmailFrontDeskSent` (when `EMAIL_OUTREACH_ENABLED=1` in ch 5+ and
-     originating channel != `"email"`):* `ProposalReady`, Chapter 7 `HotelReserved` and
-     `CarReserved`, Chapter 8 `ApprovalRequested`, `HandoffRequested`, `TripConfirmed`, and
-     `SupportTicketResolved`, and Chapter 9 `TripCancelled`.
-  3. *SMS-only proactive reminder:* Chapter 8 `FollowUpRequested` -> `SmsFrontDeskSent`.
+  2. *A milestone kept by the customer, on the originating channel plus `EmailFrontDeskSent` (when
+     `EMAIL_OUTREACH_ENABLED=1` in ch 5+ and originating channel != `"email"`):* `ProposalReady`,
+     `ItineraryApproved` and `SupportTicketResolved`, Chapter 7 `HotelReserved` and `CarReserved`,
+     Chapter 8 `ApprovalRequested`, `HandoffRequested` and `TripConfirmed`, and Chapter 9
+     `TripCancelled`. In Chapter 4, with no mail, each is told on the originating channel
+     alone.
+  3. *A reminder after silence (`SmsFrontDeskSent` + `EmailFrontDeskSent`):* Chapter 8
+     `FollowUpRequested`. The customer has written on no channel since the proposal, so the
+     originating channel says nothing of where a message is seen.
   4. *Dual urgent disruption outreach (`SmsFrontDeskSent` + `EmailFrontDeskSent`):* Chapter 8
      `DisruptionAlerted` and Chapter 9 `RebookingProposed` (`BookingAgent` emits `RebookingProposed`
      alone for a `servicing.HotelSoldOut` disruption, never firing both on one disruption).
@@ -3002,8 +3011,10 @@ matrix are the facts as their owning contexts publish them.
   desk's sender, with the markers of its `sent` items as the channel renders them: in the
   subject line on mail, and in one appended line on SMS (`EmailChannel`; `SmsChannel`). On a
   reader taking one string, as mail and SMS take the body alone, a quoted part stands in the
-  text on a line of its own, in quotation marks or, for a wish given up, after the words "Not
-  met:", below the line naming its desk, and so reads as quoted, not as code's own words. The length
+  text on a line of its own: a desk's text in quotation marks, or after the words "Not met:" for a
+  wish not met, below the line naming the desk, and a party's name of the request after its
+  label. So
+  each reads as quoted, not as code's own words. The length
   of the model's words and of the record of a fact follows the channel's form, and the wording of an
   ask is the channel's own (Channel Forms, above).
 * **A workflow holding no reply:** Nothing is told through a portal channel. A
@@ -3147,8 +3158,9 @@ end across every context in `07_scenarios.adoc`, as each one's last sentence say
     `FrontDesk` when he names its reference, and `TripActionRefused` from the `Trip`'s customer
     guard, carrying his own `customer_id`. Its mail and SMS refusals are walked in `07_scenarios.adoc`, Walk 2.
 11. **Scenario 11 (`30m` reminder and pre-compaction dispute proof):** `BookingAgent` schedules
-    `CustomerFollowUpDue` -> emits `FollowUpRequested` -> `FrontDesk` sends `SmsFrontDeskSent`;
-    weeks later (`S > decision_seq`), `get_trip`, called with the reference of trip 92, shows
+    `CustomerFollowUpDue` -> emits `FollowUpRequested` -> `FrontDesk` sends `SmsFrontDeskSent` and
+    `EmailFrontDeskSent`; weeks later (`S > decision_seq`), `get_trip`, called with the
+    reference of trip 92, shows
     the approval held by the `Trip`, and `read_earlier_messages` reaches the stored messages of
     the selection and its confirmation, alongside `/data/audit.log`.
 12. **Scenario 12 (Corporate policy HITL and `TripsView` fault isolation):** After

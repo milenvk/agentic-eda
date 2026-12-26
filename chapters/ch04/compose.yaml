@@ -21,7 +21,7 @@ x-llm: &llm
     - "host.docker.internal:host-gateway"  # host-Ollama variant works on Linux too
 
 # An act of the demo: a script run once in the Python image, with the chapter's directory
-# mounted, at the chat channel's routes and on the broker.
+# mounted, at the channels' routes and on the broker.
 x-act: &act
   profiles: [demo]
   build:
@@ -286,7 +286,7 @@ services:
       kafka:
         condition: service_healthy
 
-  # The demo's four acts, one service each, each started with:
+  # The demo's five acts, one service each, each started with:
   #   docker compose --profile demo up -d --build --force-recreate <service>
   # Acts 1 and 2: the customer, a model of its own with the goal of its act. Its model is the
   # reader's LLM_MODEL, with LLM_TEMPERATURE and LLM_REASONING_EFFORT each sent only when set,
@@ -314,7 +314,7 @@ services:
     environment: *customer-environment
     depends_on: *customer-waits
 
-  # Acts 3 and 4: fixed messages, with no model and nothing read from .env.
+  # Acts 3, 4 and 5: fixed messages, with no model and nothing read from .env.
   demo-redelivered:
     <<: *act
     command: ["python", "delivered_twice.py"]
@@ -329,5 +329,19 @@ services:
       TRIPS_VIEW_URL: http://trips-view:8000  # Anna's trips, read by David's act
     depends_on:
       <<: *act-waits
+      trips-view:
+        condition: service_healthy
+
+  demo-texts:
+    <<: *act
+    command: ["python", "text_messages.py"]
+    environment:
+      <<: *act-environment
+      SMS_CHANNEL_URL: http://sms-channel:8000  # Anna's phone, beside her chat
+      TRIPS_VIEW_URL: http://trips-view:8000  # Anna's trips, one of them changed by her text
+    depends_on:
+      <<: *act-waits
+      sms-channel:
+        condition: service_healthy
       trips-view:
         condition: service_healthy
