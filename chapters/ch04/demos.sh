@@ -6,7 +6,8 @@
 #   ./demos.sh          every model is a scripted one (compose.demos.yaml), the customer of
 #                       Acts 1 and 2 among them: no .env, no key, no cost, and the same outcome
 #                       on every run
-#   ./demos.sh --real   the models of the repository's .env (compose.yaml), as in the README
+#   ./demos.sh --real   the models of the repository's .env (compose.yaml, its host ports taken
+#                       away by compose.real.yaml), as in the README
 #
 # The stack is a Compose project of its own (ch04-demos) with no host port, so a demo started
 # by hand keeps running beside it. The audit record is written to a directory of the run's own,
@@ -18,7 +19,7 @@ cd "$(dirname "$0")"
 
 case "${1:-}" in
     "") files=(-f compose.demos.yaml) scripted_model=http://scripted-llm:8000 ;;
-    --real) files=(-f compose.yaml) scripted_model="" ;;
+    --real) files=(-f compose.yaml -f compose.real.yaml) scripted_model="" ;;
     *) echo "usage: $0 [--real]" >&2; exit 2 ;;
 esac
 project=ch04-demos

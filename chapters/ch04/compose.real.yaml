@@ -1,0 +1,8 @@
+# Added to compose.yaml by `./demos.sh --real`: the README's stack with no host port. A stack
+# started by hand holds those ports, and it keeps running beside the script's own.
+services:
+  chat-channel:
+    ports: !reset []  # reached inside the project alone
+
+  event-dashboard:
+    ports: !reset []

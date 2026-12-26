@@ -3301,7 +3301,9 @@ Its rules:
   act shows. With `--real` it runs on the chapter's `compose.yaml` with the model of `.env`, as
   the reader runs it, and each check asks only for its act's outcome as the README names it,
   since the wording, the options, and the amounts are the model's own; the output stays on the
-  screen to be read.
+  screen to be read. It publishes no host port either, since a stack started by hand may hold
+  the same ones: Chapter 4's `compose.real.yaml` takes them away from the services of
+  `compose.yaml`, and Chapter 3's script leaves its dashboard out.
 * **Chapter 3's demo gate checks the event dashboard.** On the scripted model the script also
   starts the event dashboard with the README's command, behind its profile, before the five
   acts. Extended from `compose.yaml`, it differs from the chapter's service by its host port
