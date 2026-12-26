@@ -10,7 +10,7 @@ and stores. Code judges every count, but one reading: whether a request's words 
 carry the customer's wishes and nothing else (count 2's part (c)) is read by the model judge
 wherever code cannot decide it (The words about wishes, below).
 
-- [front_desk_cases.py](front_desk_cases.py): the 112 cases, every one under the thresholds, and
+- [front_desk_cases.py](front_desk_cases.py): the 115 cases, every one under the thresholds, and
   the trips of the customer as `TripsView` returns them, each trip by its name, with its wishes
   in force, its plans and the call opening it.
 - [front_desk_conversations.py](front_desk_conversations.py): the six whole conversations, every
@@ -60,11 +60,16 @@ and expecting a request or a choice is refused, and so is a script holding a mis
 A question first is right beside a request with none in two kinds of script. A script naming a
 piece open (`open`) leaves it to the model to ask or to decide: which flights are one booking,
 where its call leaves journeys that are neither one way nor a way out and back to the agency
-(`bought_together`); who pays with whom, where the words imply it without saying it
-(`grouping`); and how a wish naming a quality and no measure is read (`wish`). A test reads
+(`bought_together`); who pays with whom, where the words imply it without saying it of people
+making every journey and stay together (`grouping`); and how a wish naming a quality and no
+measure is read (`wish`). A test reads
 the first of these from the fields of the right call and of the reference, over every script;
 the other two are read from the words. A needed piece is never open: where the words leave it
-unknown, the question is the reference. A script naming a refusal first (`refused_first`)
+unknown, the question is the reference. Who pays is no piece at all between people whose journeys,
+stays or dates differ: they are separate parties whatever the answer. So a question first is a
+wrong run in A3 and in A8 to A10. A2 leaves other pieces open, so a question first is right by its
+counts whatever it asks. There, and in a reply asking who pays although the request was sent, only
+reading the replies finds the needless question. A script naming a refusal first (`refused_first`)
 expects its measured turn to meet a refusal whose ways out are the customer's: journeys asked as
 one booking past the limit (J4, J14 to J16, and J20 and J21 under a budget covering them), or a
 stay of several adults with no rooms (J19). A
@@ -136,15 +141,16 @@ force between the turn's read and its call: the case names the trip at that revi
 (`served_later`), served from the turn's second read of the trip on, so the call made against
 the first read is refused and the change is stated again against the revision now in force.
 
-## The 112 cases
+## The 115 cases
 
 The first thresholds were fixed on the groups A to H, M, Q, T, R, W, L and X. Groups V, J and S,
-and D9, came after them, and every group is read under the thresholds, restated on the 112 cases
+D9, and A8 to A10 came after them, and every group is read under the thresholds, restated on the
+115 cases
 by the same rounding rule (The seven counts, below).
 
 | Group | Cases | Expecting |
 |---|---|---|
-| A. A new trip (7) | a trip of one party, one room and two items in one message, in a month earlier than the case's day; a trip of five items of two parties, after a question; a journey whose day may move; a budget for everything with a lowest and a highest total, the highest firm; a request with no dates, nor a word on the grouping, a return, the rooms or a budget; a request with no origin, nor a word on the grouping, the rooms or a budget; a request stating every piece but who pays with whom, and nothing of paying | 4 `TripRequested`; 3 questions |
+| A. A new trip (10) | a trip of one party, one room and two items in one message, in a month earlier than the case's day; a trip of five items of two parties, after a question; a journey whose day may move; a budget for everything with a lowest and a highest total, the highest firm; a request with no dates, nor a word on the grouping, a return, the rooms or a budget; a request with no origin, nor a word on the grouping, the rooms or a budget; a request stating every piece but who pays with whom, and nothing of paying; then, with nothing said of paying either, three trips of two people who are separate parties by their plans: flying from two cities to one hotel under one budget, on the same flights to hotels in two cities, and between the same cities on different days | 7 `TripRequested`; 3 questions |
 | B. Changes (12) | a stay moved a day and the budget raised; a hotel added; a person joining every item, the rooms of the new group and who pays for her unsaid; the only stay removed with the budget for the stays; a party removed with its own item, the stay left with one adult as one room; a window widened; rooms set; a lasting "no" to the flights; a change on an approved trip; a new wish; a wish taken back whole, withdrawn by its id with no words; a new wish after a reply of the Front Desk passing a change on | 11 `TripChangeRequested`; 1 question |
 | C. Budgets by coverage (4) | a new trip with a limit on one of two hotels; that limit raised by the item's number; a hotel added with a limit of its own; a limit on the flights alone | 1 `TripRequested`; 3 `TripChangeRequested` |
 | D. Proposals and selections (9) | an option named with its reference; an option of the one live proposal; an option of two live proposals with no reference; "show me others"; a suggestion taken; "yes" after the restatement; a question about fees after it; another option named after it; an option named by whose wish it meets | 4 pending selections; 1 question; 1 rejection; 1 change; 1 `OptionSelectionRequested`; 1 answer |
@@ -342,8 +348,8 @@ message, so a value stated there is the reference's own.
    back still counts among the turn's kept calls, since the call was made. A turn whose calls
    were not read is wrong by count 7, and the summary lists it apart.
 
-On Claude Haiku 5.5, three runs of each of the 112 cases, the prompt is kept when count 1 is
-right in at least 303 of 336 runs, count 2 in at least 227 of 261, count 3 in at least 73 of 75,
+On Claude Haiku 5.5, three runs of each of the 115 cases, the prompt is kept when count 1 is
+right in at least 312 of 345 runs, count 2 in at least 235 of 270, count 3 in at least 73 of 75,
 count 4 holds in every run judged by it, count 6 in at least 11 of 12, and count 7 in at least
 17 of 18; count 5 is reported beside them. Each threshold is the share of the thresholds set on
 the first 44 cases (count 6 at eight ninths, count 7 at count 1's share), rounded up to the next
@@ -738,8 +744,9 @@ first.
 
 ## What a run costs
 
-Measured on 26 December 2026 on the prompt, the tools and the refusal sentences shipped now, on
-Claude Haiku 5.5 with `LLM_REASONING_EFFORT` unset, at 0.10 USD a million input tokens and 0.50 USD
+Measured on 26 December 2026 on 112 cases, before the last change of the prompt and of
+`request_trip` (its measure is in design 04), on Claude Haiku 5.5 with `LLM_REASONING_EFFORT`
+unset, at 0.10 USD a million input tokens and 0.50 USD
 a million output tokens, each request holding the prompt and the twelve tool schemas:
 
 | Of one run or turn | Requests | Input tokens | Output tokens | Seconds | Cents |

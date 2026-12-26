@@ -857,12 +857,12 @@ def test_count_7_is_judged_on_the_six_cases_naming_the_read_of_their_plans_alone
 
 def test_the_thresholds_are_set_by_the_one_rounding_rule():
     """Each count's share of the thresholds set on the first 44 cases, of its base, rounded up
-    to the next whole run: 119 of 132 on 336 runs, 86 of 99 on 261, 32 of 33 on 75, and count
+    to the next whole run: 119 of 132 on 345 runs, 86 of 99 on 270, 32 of 33 on 75, and count
     7 at count 1's share, 119 of 132, on 18; count 6 at eight ninths, on 12. Each base is three runs of each case judged by the
     count, every case of every group among them."""
     assert checks.THRESHOLDS == {
-        "action": (303, 336),
-        "content": (227, 261),
+        "action": (312, 345),
+        "content": (235, 270),
         "nothing": (73, 75),
         "no_false_confirmation": (0, None),
         "confirmation": (11, 12),
@@ -875,7 +875,7 @@ def test_the_thresholds_are_set_by_the_one_rounding_rule():
         "confirmation": 3 * sum(checks.judges_count_6(case) for case in CASES),
         "read": 3 * sum(case.plans_read is not None for case in CASES),
     }
-    assert bases == {"action": 336, "content": 261, "nothing": 75, "confirmation": 12, "read": 18}
+    assert bases == {"action": 345, "content": 270, "nothing": 75, "confirmation": 12, "read": 18}
     assert {key: of for key, (_, of) in checks.THRESHOLDS.items() if key in bases} == bases
     shares = {
         "action": Fraction(119, 132),
@@ -1137,7 +1137,7 @@ def test_the_known_cases_of_each_kind_hold_what_its_probes_hold():
         "J17", "J19", "J21",
     ]  # fmt: skip
     assert kinds["new trips"] == [
-        "A1", "A2", "A3", "A4", "A5", "A6", "A7", "C1", "Q1", "Q2", "Q3", "Q4", "Q6", "Q7", "Q8",
+        "A1", "A2", "A3", "A4", "A5", "A6", "A7", "A8", "A9", "A10", "C1", "Q1", "Q2", "Q3", "Q4", "Q6", "Q7", "Q8",
         "J1", "J3", "J4", "J7", "J8", "J9", "J10", "J11", "J13", "J14", "J18", "J20",
     ]  # fmt: skip
     assert kinds["proposals"] == ["D1", "D2", "D3", "D4", "D5", "D6", "D7", "D8"]
@@ -1284,6 +1284,7 @@ def test_a_party_named_by_the_customers_word_for_it_is_accepted():
 # keeps its firmness. Each case stating a limit, its ends as its reference holds them.
 FIRMNESS = {
     "A4": [("at_least", False), ("at_most", True)],  # "between ...", "an absolute maximum"
+    "A8": [("at_most", True)],  # "has to stay under"
     "B1": [("at_most", False)],  # a new amount alone, the budget in force soft
     "C1": [("at_most", True)],  # "Please keep the Seville hotel under 900 euros."
     "C2": [("at_most", False)],  # "... if we can."

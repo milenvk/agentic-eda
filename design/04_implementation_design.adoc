@@ -3331,6 +3331,58 @@ were set aside and run again.
    (6 of 6 runs, under the first text): the proposal stood in the chat, and the phone had not shown
    it. No case of the evaluation has a customer going back to an earlier option after a
    change, and no count reads a reply for a choice invited.
+* *Who pays, asked only where the answer can change what is sent* (2026-12-26, the same model and
+  evaluation, trial runs, the replies on paying read by one reader). People whose journeys, stays or
+  dates differ are separate parties whatever they say of paying. In the demo's Act 2, of two people
+  flying from two cities to one hotel under one budget, the Front Desk still asked who pays, mostly
+  refusing to send the request before the answer, or sent it and called its own right grouping an
+  open point. The evaluation did not see it: two of its cases, A2 and A3, allowed the question.
+** *The cause is in three sentences read by the model.* The prompt asked who pays "where a new trip has
+   several adults", with no word on their journeys, and said that being apart is about paying, so
+   parties set apart by their journeys read as people said to pay separately. The description of
+   `request_trip` asked it "where several adults come".
+** *The change.* The prompt says that people differing in any way, the city they fly from included, are
+   separate parties whoever pays and whatever hotel or budget they share, so who pays is neither
+   asked nor told as open. Who pays is a question among people making every journey and stay
+   together, and the description says the same. The rule on joining a party has a bullet of its own.
+   The prompt's two files have the sha256
+   `874f71ca57ea569106472ad0722d9d22d0b5473c8f25eb2d3df47219247e73ee` (`front_desk.v1.md` now 18,607
+   bytes), and the twelve tools (44,721 bytes)
+   `beea25c3ea5f6cf57b5b439071dcea0f2bd3f40535319393f16326c3e2a50ab1`; the sentences are unchanged.
+** *The evaluation* gained three cases with nothing said of paying: two cities of departure (A8), hotels in
+   two cities (A9), and different days (A10). A3 allows no question first now; A2 still does, on other
+   pieces, so its replies are to be read. With 115 cases the
+   thresholds of counts 1 and 2 are 312 of 345 and 235 of 270, by the same rounding rule.
+** *The result*, a run being right where the request goes out with separate parties and the reply neither asks
+   who pays nor doubts the grouping:
++
+[cols="4,2,2,2,2"]
+|===
+| Case | Chat, before | Chat, after | SMS, before | SMS, after
+
+| A8, two cities of departure, one hotel, one budget | 0 of 10 | 10 of 10 | 0 of 3 | 3 of 3
+| A9, hotels in two cities | 7 of 10 | 10 of 10 | 2 of 3 | 3 of 3
+| A10, different days | 10 of 10 | 11 of 11 | 3 of 3 | 3 of 3
+| A2, two cities of departure, three shared hotels | 1 of 3 | 8 of 8 | 0 of 3 | 3 of 3
+| A3, two cities of departure, no budget | 2 of 3 | 8 of 8 | 0 of 3 | 3 of 3
+|===
++
+The act's own first message, in two wordings, was right in 10 of 10 runs, and A8's words with
+"we pay for it together" gave two parties, told as such, in 5 of 5.
+** *Where who pays is due it is still asked*: in A5, A6 and A7, 24 of 24 replies in the chat and 15 of 15 by
+   SMS.
+** *A first text did harm.* It said "the same journeys and stays", and in A2 the model called the journeys
+   of two people from two cities the same, asking in 2 of 3 runs. It also held the rule on joining in
+   the bullet on people moving together, and in Q5 the model then asked for the nights of a cousin
+   joining a stay (2 of 3 runs). Both are mended in the text in use.
+** *The side effects looked for.* 34 other cases, three runs each in the chat: the right action in 101 of 102,
+   the miss in J13, as weak before. Twenty of them once by SMS: 20 of 20. K4 was right in every turn
+   in 3 of 3.
+** *What it leaves.* Q5 by SMS was right in 30 of 33 runs, against 33 of 34 under the text before: in each miss
+   the model asked again for the nights or whether the cousin is an adult. In the chat it was right in
+   10 of 10. The whole evaluation has not been run on this text. No count sees a question asked in a
+   reply after the request was sent.
+** The cost: 2.85 USD.
 * *Local models on scoping, ordering, and proposing* (2026-12-08, on Ollama, the same 36
   runs, a proposing request of 82 alternatives; the times are rough upper bounds, measured on
   a laptop that was running other work and throttling itself, and are to be measured again

@@ -870,15 +870,16 @@ async def request_trip(
     """Open a new trip, stated whole in one call, so that the booking desk opens it once. The desk
     plans the trip from these pieces alone, so each is known before the trip is passed on: who
     comes (the adults, each child's age at the end of the trip, and whether an infant under 2
-    is held on a lap or has a seat); where several adults come, who pays with whom, which makes
-    them one party or several, and which is known only where the words said so far settle it by
-    the rules of parties; each journey's origin, destination and date, and whether the people
-    come back, and from where; each stay's city, check-in, check-out and rooms; and a budget,
+    is held on a lap or has a seat); where several adults make every journey and stay together,
+    who pays with whom, which makes them one party or several, and which is known only where the
+    words said so far settle it by the rules of parties; each journey's origin, destination and
+    date, and whether the people come back, and from where; each stay's city, check-in,
+    check-out and rooms; and a budget,
     or the customer's word that there is none, which is an answer, the call then stating no
     budget. A stay's rooms, a child's age, a currency, or whether there is a budget, where not
     known, is stated as null, never guessed: the call is then refused, naming every such piece,
     and passes nothing on. Who pays with whom takes no null, so a call would guess it and no
-    refusal would name it: where it is not known, ask it together with every other piece not
+    refusal would name it: where it is needed and not known, ask it together with every other piece not
     known. The tool numbers the parties and the items; the booking desk's answer, the trip
     opened or the reason of a refusal, arrives in a later message. The answer names what the
     tool filled: each group it cut into bookings at the agency's limit (`split_at_limit`), and
