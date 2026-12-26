@@ -422,8 +422,8 @@ def pick_words(pick) -> str:
 
 
 def given_up_words(given_up: GivenUp) -> str:
-    """A wish not met by an option: its words, and the names of the parties left without it."""
-    return f"{given_up.wish.words}, for {joined([party.name for party in given_up.parties])}"
+    """A wish not met by an option: its words, quoted, and the parties left without it."""
+    return f'"{given_up.wish.words}", for {joined([party.name for party in given_up.parties])}'
 
 
 def breaks_nothing(option: TripItinerary) -> bool:

@@ -663,7 +663,7 @@ def test_the_options_are_shown_with_what_each_breaks_and_the_suggestions():
     }
     ready = proposal(
         option(1),
-        option(2, gives_up=[given_up("the pool in Lisbon", "Anna", "David")]),
+        option(2, gives_up=[given_up("A hotel with a pool in Lisbon.", "Anna", "David")]),
         option(4, gives_up=[given_up("a pool", "David"), given_up("nonstop flights", "Anna")]),
         option(3, broken=[PASSED]),
         suggestions=[suggestion],
@@ -672,8 +672,8 @@ def test_the_options_are_shown_with_what_each_breaks_and_the_suggestions():
 
     assert "Proposal 4SZLCW-1" in shown and "1. option 1: 3,206.44 USD" in shown
     assert "breaks nothing" in shown
-    assert "       gives up: the pool in Lisbon, for Anna and David\n" in shown
-    assert "       gives up: a pool, for David; nonstop flights, for Anna\n" in shown
+    assert '       gives up: "A hotel with a pool in Lisbon.", for Anna and David\n' in shown
+    assert '       gives up: "a pool", for David; "nonstop flights", for Anna\n' in shown
     assert not re.search(r"party \d", shown)
     assert "passes the soft limit on the stay in Lisbon, at most 1,000.00 USD, by 451.92 USD" in (
         shown
