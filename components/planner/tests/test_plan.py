@@ -5,6 +5,7 @@ scripted model (`conftest.py`).
 """
 
 import re
+import threading
 from string import Formatter
 from dataclasses import replace
 from datetime import date, timedelta
@@ -470,6 +471,29 @@ async def test_a_fault_in_codes_work_for_the_translation_raises_and_is_never_not
     with pytest.raises(FaultOfCode):
         await planned(graph(model, airline, hotels), request(ROUND_TRIP))
     assert model.prompts() == []
+
+
+async def test_the_requests_of_both_models_are_prepared_off_the_event_loop(
+    model, airline, hotels, monkeypatch
+):
+    """Over many offers each takes seconds, and the broker's client answers on the loop."""
+    ran = {}
+    for name in ("FLIGHTS", "STAYS"):
+        specialist = getattr(graph_module, name)
+        changed = {}
+        for part in ("translation_variables", "ranking_variables"):
+
+            def noting(*args, made=getattr(specialist, part), key=(name, part)):
+                ran[key] = threading.current_thread()
+                return made(*args)
+
+            changed[part] = noting
+        monkeypatch.setattr(graph_module, name, replace(specialist, **changed))
+
+    await planned(graph(model, airline, hotels), request(ROUND_TRIP))
+    await planned(graph(model, airline, hotels), request(stay()), "[1,2]")
+
+    assert len(ran) == 4 and threading.main_thread() not in ran.values()
 
 
 async def test_a_fault_in_codes_work_for_the_ranking_raises_and_is_never_noted_as_the_models(

@@ -2,10 +2,10 @@
 rationales of its alternatives, in each specialist's words.
 
 The note names code's steps with an effect on the item: a must set aside, the terms of the
-translation dropped as invalid, the cut, the bound on candidates, an item covered in two ways
-only, the rooms raised, the places filled for variety, and a model's answer not usable. The
-plan adds its own sentences on its places, and on the fares or the alternatives past its size
-(`plan.py`).
+translation dropped as invalid, a search cut short by its budget, the cut, the bound on
+candidates, an item covered in two ways only, the rooms raised, the places filled for variety,
+and a model's answer not usable. The plan adds its own sentences on its places, and on the fares
+or the alternatives past its size (`plan.py`).
 """
 
 from collections import Counter
@@ -17,6 +17,7 @@ from . import candidates, plan
 from .funnel import Funnel
 from .narrowing import Narrowed
 from .ranking import gives_up
+from .search_plan import LeftOut
 
 NOT_TRANSLATED = (
     "The parties' wishes were not weighed for the filters: "
@@ -127,6 +128,30 @@ def two_ways_only(journeys: int) -> str:
     )
 
 
+def search_cut_short(left_out: LeftOut) -> str:
+    """The note's sentences on a search cut short by its budget: the tickets searched for in full,
+    where that search is not complete, and what may help."""
+    days = left_out.days_moved_covered
+    if days == 0:
+        reach = "on the days asked for"
+    elif days == 1:
+        reach = "on the days asked for, and with one journey of the ticket moved by one day"
+    else:
+        reach = (
+            "wherever the days moved from those asked for, added up over all the journeys of the "
+            f"ticket, come to {days} or fewer"
+        )
+    return (
+        "The search for tickets was cut short: on all their possible days, these journeys need "
+        "more searches than the limit for one item. "
+        "One-way tickets were searched for on every possible day. "
+        f"Tickets for several journeys were searched for in full {reach}. "
+        "Beyond that, their search is not complete, "
+        "so a better or cheaper choice may have been missed. "
+        "A narrower range of days, around those most wanted, can be searched more fully."
+    )
+
+
 def rooms_raised(rooms: int, asked: int) -> str:
     """The note's sentence on a stay planned with more rooms than asked for."""
     return (
@@ -135,12 +160,24 @@ def rooms_raised(rooms: int, asked: int) -> str:
     )
 
 
+def set_aside(one: str, must: str, of_every: bool) -> str:
+    """The note's sentences on a must set aside: met by no choice left by the musts applied before
+    it, if any. Where not every choice was compared, another may meet it."""
+    said = (
+        f"This firm requirement was set aside: {must}. "
+        f"Firm requirements are applied one after another, and no {one} still open at its turn "
+        "met it."
+    )
+    if of_every:
+        return said
+    return f"{said} Not every {one} was compared, so another may meet it."
+
+
 def code_notes(funnel: Funnel, words: Words) -> list[str]:
     """The note's sentences on code's steps between the two model steps."""
     wishes, narrowed = funnel.wishes, funnel.narrowed
     said = [
-        f"No {words.one} met this must of the wishes, so it was set aside: {p.words()}."
-        for p in funnel.set_aside
+        set_aside(words.one, p.words(), funnel.saw_every(p.field.level)) for p in funnel.set_aside
     ]
     if wishes.invalid:
         n = wishes.invalid

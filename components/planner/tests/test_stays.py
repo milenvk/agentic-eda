@@ -41,7 +41,7 @@ from planner import suppliers
 from planner.notes import NOT_TRANSLATED, STAYS_NOT_RANKED
 from planner.narrowing import Order, narrow
 from planner.prompts import render
-from planner.ranking import Ranked
+from planner.ranking import LOW_MARKS_LABEL, Ranked
 from planner.suppliers import HotelOffer
 from planner.wishes import Wishes, read
 
@@ -416,10 +416,7 @@ async def test_a_hard_predicate_leaving_nothing_is_set_aside_and_said_in_the_not
     plan = await planned_stay(graph(model, airline, hotels))
 
     assert len(plan.alternatives) == 4
-    assert (
-        "No stay met this must of the wishes, so it was set aside: six stars (stars >= 6)."
-        in plan.note
-    )
+    assert notes.set_aside("stay", "six stars (stars >= 6)", True) in plan.note
 
 
 async def test_a_must_for_an_amenity_absent_from_every_stay_is_set_aside_and_said_in_the_note(
@@ -435,10 +432,7 @@ async def test_a_must_for_an_amenity_absent_from_every_stay_is_set_aside_and_sai
     plan = await planned_stay(graph(model, airline, hotels))
 
     assert len(plan.alternatives) == 4
-    assert (
-        "No stay met this must of the wishes, so it was set aside: "
-        "a swimming pool (pool == yes)." in plan.note
-    )
+    assert notes.set_aside("stay", "a swimming pool (pool == yes)", True) in plan.note
     assert "dropped" not in plan.note
 
 
@@ -544,7 +538,12 @@ async def test_more_rows_than_ranked_are_cut_to_those_beaten_by_no_other_and_a_s
     ) in plan.note
     lines = asked["lines"].splitlines()
     assert sum(" | H4 " in line for line in lines) == 2
-    assert all(line.endswith("| breaks: not Pensão") == (" | H4 " in line) for line in lines)
+    missed = (
+        f"| breaks: nothing | {LOW_MARKS_LABEL}not Pensão"
+        if importance == "low"
+        else "| breaks: not Pensão"
+    )
+    assert all(line.endswith(missed if " | H4 " in line else "| breaks: nothing") for line in lines)
 
 
 async def test_more_rows_beaten_by_no_other_than_ranked_are_cut_to_the_limit_and_the_note_says_so(
@@ -583,9 +582,7 @@ async def test_the_rows_kept_by_the_cut_are_listed_by_the_parties_keys(model, ai
     assert hotel_codes == ["H2", "H2", "H3", "H3", "H1", "H1", "H4", "H4"]
     # the dates asked for first
     assert "Thu 2026-10-01 to Sun 2026-10-04" in line_of(asked["lines"], "R01")
-    assert asked["listing"].startswith(
-        "The lines are in the parties' own order, as stated above: by stars, higher first"
-    )
+    assert asked["own_order"] == "by stars, higher first"
     # the key repeats the stars
     assert asked["cut"] == f"none; instead, code kept the 8 choices of a hotel and dates {UNBEATEN}"
 
@@ -1112,10 +1109,8 @@ async def test_a_firm_end_of_a_stays_price_range_filters_and_one_leaving_nothing
     assert all(f.total.amount >= 400 for a in firm.alternatives for f in a.fares)
     assert model.variables("rank_stays")["hard"] == f"{AT_LEAST_400} (total >= 400.00)"
     assert len(nothing.alternatives) == 4  # set aside: the stays are as they were
-    assert (
-        "No stay met this must of the wishes, so it was set aside: "
-        "the total at most 100.00 USD, the limit placed on this item (total <= 100.00)."
-    ) in nothing.note
+    limit = "the total at most 100.00 USD, the limit placed on this item (total <= 100.00)"
+    assert notes.set_aside("stay", limit, True) in nothing.note
 
 
 async def test_a_stay_a_little_past_a_soft_limit_is_kept_by_the_cut_where_one_far_past_is_beaten(

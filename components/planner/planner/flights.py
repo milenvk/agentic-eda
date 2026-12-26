@@ -1,6 +1,6 @@
-"""The flights specialist's own parts: the search over a window, the schema of its fields,
-the facts of its candidates for the code between the two model steps, the text shown to the
-model, and the alternatives of its plan.
+"""The flights specialist's own parts: the search of the airline (by the plan of
+`search_plan.py`), the schema of its fields, the facts of its candidates for the code between the
+two model steps, the text shown to the model, and the alternatives of its plan.
 
 The general value weighs a candidate's price against its convenience, in cents, lower being
 better: the total, plus for every journey the cost (COSTS) of each hour of travel, of each
@@ -33,11 +33,9 @@ departing within an hour of the other's, at a price within 2 percent of it.
 """
 
 import asyncio
-import itertools
-from collections import Counter
 from collections.abc import Callable
 from dataclasses import dataclass
-from datetime import date, timedelta
+from datetime import timedelta
 from decimal import Decimal
 from typing import Any
 
@@ -47,7 +45,6 @@ from travel_agency.events.planning import (
     JourneyFlights,
     Money,
     Offer,
-    OriginDestination,
     PlanRequested,
 )
 from travel_agency.events.planning import Flights as FlightsOffered
@@ -66,10 +63,10 @@ from .fields import (
     with_weekday,
 )
 from .narrowing import Order
+from .search_plan import LeftOut, Search, SearchPlan, window
 from .suppliers import AT_ONCE, Airline, FlightOffer
 from .wishes import OrderKey, Predicate, Wishes
 
-MOST_SEARCHES = 600  # the most searches of the airline for one item; above it, none is made
 # The most journeys of one item; above it, no search is made. Past about twenty journeys, the
 # airline's one offer for every journey takes longer than the client's timeout, which is no
 # refusal, so the request would be delivered again and again.
@@ -93,6 +90,8 @@ LANDING_HOURS = (7 * 60, 22 * 60, 5 * 60, 26 * 60)  # 07:00 to 22:00; a whole on
 
 # The plan's variety
 BAND = 180  # the minutes of a band of departure times
+# What ends a row on days past those searched in full, named by the ranking's prompt.
+SEARCHED_IN_PART = "perhaps not every ticket was searched for"
 NEAR = timedelta(hours=1)  # a near copy departs within it on every journey
 NEAR_SHARE = 0.02  # a near copy's price is within this share of the lower of the two
 
@@ -102,92 +101,41 @@ NEAR_SHARE = 0.02  # a near copy's price is within this share of the lower of th
 
 @dataclass
 class Found:
-    offers: dict[Group, list[FlightOffer]]  # per group of the splits, every offer of every day
+    offers: dict[Group, list[FlightOffer]]  # per group of the splits, every offer found
     requests: int  # the requests made to the airline
 
 
-def window(journey: OriginDestination) -> list[date]:
-    """Each possible day of departure: the day asked for, or each day of its window."""
-    first = journey.departure_date - timedelta(days=journey.days_before or 0)
-    last = journey.departure_date + timedelta(days=journey.days_after or 0)
-    return [first + timedelta(days=n) for n in range((last - first).days + 1)]
-
-
-def in_travel_order(journeys: list[OriginDestination]) -> list[tuple[date, ...]]:
-    """Every combination of the journeys' days, each journey on or after the day before it."""
-    every = itertools.product(*(window(journey) for journey in journeys))
-    return [days for days in every if list(days) == sorted(days)]
-
-
-def combinations_in_travel_order(journeys: list[OriginDestination]) -> int:
-    """How many combinations `in_travel_order` lists, counted without listing them."""
-    # The day of the journey before, and the ways to it
-    ways: Counter = Counter({date.min: 1})
-    for journey in journeys:
-        days = window(journey)
-        ways = Counter({day: sum(n for before, n in ways.items() if before <= day) for day in days})
-    return sum(ways.values())
-
-
-def searches(request: PlanRequested) -> int:
-    """The searches of the airline needed by the item, counted before any is made: one for each
-    day of each journey's window for its one-way tickets, and one for each combination of days
-    in travel order for each group of several journeys bought as one ticket. The groups are those of
-    the splits (every set of journeys, up to the planning contract's MOST_JOURNEYS journeys),
-    taken from the smallest; the count stops once above MOST_SEARCHES, so that a window of many
-    days is never listed."""
-    journeys = request.wanted.journeys
-    counted = 0
-    for group in sorted(groups(splits(len(journeys))), key=len):
-        counted += combinations_in_travel_order([journeys[k] for k in group])
-        if counted > MOST_SEARCHES:
-            return counted
-    return counted
-
-
-async def search(airline: Airline, request: PlanRequested, splits: list[Split]) -> Found:
-    """Every offer of every day of the window, for each group of the splits: a group of one
-    journey's one-way tickets on each of its days, and a group of several journeys' tickets
-    covering exactly those journeys, in travel order, on each combination of their days in
-    travel order. A group sold by no airline finds no offer. At most AT_ONCE requests are in
-    flight at once. The airline's refusal raises its LookupError."""
+async def search(airline: Airline, request: PlanRequested, plan: SearchPlan) -> Found:
+    """Every offer of the plan's searches, by group: a group of one journey's one-way tickets on
+    each of its days, and a group of several journeys' tickets covering exactly those journeys, in
+    travel order, on each combination of days of the plan. A group sold by no airline finds no
+    offer. At most AT_ONCE requests are in flight at once. The airline's refusal raises its
+    LookupError."""
     journeys = request.wanted.journeys
     party = (request.adults, request.children)
     at_once = asyncio.Semaphore(AT_ONCE)
-    requests = 0
 
-    async def asked(question):
-        nonlocal requests
-        async with at_once:
-            requests += 1
-            return await question
-
-    def on(journey: OriginDestination, day: date) -> OriginDestination:
-        return journey.model_copy(
-            update={"departure_date": day, "days_before": None, "days_after": None}
-        )
-
-    def questions(group: Group) -> list:
-        if len(group) == 1:
-            journey = journeys[group[0]]
-            return [asked(airline.search(on(journey, day), *party)) for day in window(journey)]
-        covered = [journeys[k] for k in group]
+    async def asked(made: Search) -> list[FlightOffer]:
         dated = [
-            [on(journey, day) for journey, day in zip(covered, days, strict=True)]
-            for days in in_travel_order(covered)
+            journeys[k].model_copy(
+                update={"departure_date": day, "days_before": None, "days_after": None}
+            )
+            for k, day in zip(made.group, made.days, strict=True)
         ]
-        return [asked(airline.search_return(journeys_on, *party)) for journeys_on in dated]
+        async with at_once:
+            if len(dated) == 1:
+                return await airline.search(dated[0], *party)
+            return await airline.search_return(dated, *party)
 
-    every = groups(splits)
-    asking = [(group, question) for group in every for question in questions(group)]
-    answers = await asyncio.gather(*(question for _, question in asking), return_exceptions=True)
+    searches = plan.searches
+    answers = await asyncio.gather(*map(asked, searches), return_exceptions=True)
     failed = next((answer for answer in answers if isinstance(answer, BaseException)), None)
     if failed is not None:
         raise failed
-    offers: dict[Group, list[FlightOffer]] = {group: [] for group in every}
-    for (group, _), answer in zip(asking, answers, strict=True):
-        offers[group] += [offer for offer in answer if len(offer.itineraries) == len(group)]
-    return Found(offers=offers, requests=requests)
+    offers: dict[Group, list[FlightOffer]] = {group: [] for group in groups(splits(len(journeys)))}
+    for made, answer in zip(searches, answers, strict=True):
+        offers[made.group] += [o for o in answer if len(o.itineraries) == len(made.group)]
+    return Found(offers=offers, requests=len(searches))
 
 
 # The schema
@@ -304,12 +252,18 @@ def bad_hour(leg: Leg) -> bool:
 class Flights:
     """The facts of the flights specialist's candidates (`facts.Facts`) for one request."""
 
-    def __init__(self, request: PlanRequested, by_tickets: bool = False) -> None:
+    def __init__(
+        self,
+        request: PlanRequested,
+        by_tickets: bool = False,
+        left_out: LeftOut | None = None,
+    ) -> None:
         journeys = request.wanted.journeys
         self.asked = [journey.departure_date for journey in journeys]
         self.nights = (self.asked[-1] - self.asked[0]).days
         self.journeys = len(journeys)
         self.by_tickets = by_tickets  # a wish names the number of tickets: a row for each number
+        self.left_out = left_out  # how far a search cut short went; None where it was whole
 
     def rows(self, candidates: list[Candidate]) -> list[Row]:
         return rows_of(candidates, self.by_tickets)
@@ -420,7 +374,14 @@ class Flights:
         return ordered
 
     def line(self, code: str, row: Row, marks: str) -> str:
-        return row_line(code, row, self.journeys, marks)
+        """A row as the ranking reads it; one on days past those searched in full says so, so that
+        the model never adds up the days moved."""
+        written = row_line(code, row, self.journeys, marks)
+        if self.left_out is None:
+            return written
+        moved = self._days_moved(next(iter(row.variants.values())))  # one for every variant
+        past = moved > self.left_out.days_moved_covered
+        return f"{written} | {SEARCHED_IN_PART}" if past else written
 
     def bases(self, candidates: list[Candidate], dismissed: list[str]) -> dict[str, Candidate]:
         """The cheapest (the lowest total), the fastest (the least time travelling, then the

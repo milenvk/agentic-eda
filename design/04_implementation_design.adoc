@@ -1566,8 +1566,11 @@ the wishes of a request, and the Booking agent's four, each at `v1`. The Planner
 two headings (the words of the wishes applying to the item, numbered, or the sentence that
 none applies; then the words of the wishes judged across the whole, numbered) and the label
 carried after its words by a must or a nice to have, so that no word of instruction is in
-code. The Booking agent's are `scope.v1.md` for the scoping turn (the first reading of the
-wishes), `merge.v1.md` for the merge turn (new words of a change), `propose.v1.md` for
+code. The translation takes the label over the words where the two disagree, since a strength
+can change with its wish's words left as they were. The ranking reads the result as a field:
+code shows it each requirement's importance, and marks the requirements of low importance not
+met by a row apart from the others broken by it. The Booking agent's are
+`scope.v1.md` for the scoping turn (the first reading of the wishes), `merge.v1.md` for the merge turn (new words of a change), `propose.v1.md` for
 the proposing turn, and `wish_reading.v1.md`, the rules of reading one wish (who asks it, where
 it applies, how strong it is). The scoping and the merge turns read wishes by the same rules, so
 the rules stand in one file, rendered into both prompts through one variable, and a change of
@@ -1628,12 +1631,21 @@ The prompt file is the whole prompt: every sentence the LLM reads is in the file
 code passes values only. The worked example is the Booking agent's `propose.v1.md`, rendered
 by `propose_request(trip)`: the rule of lining up the dates, stated for a
 window, and every instruction are words of the file, while the number of items, the
-budgets, and the lines of items, wishes, and alternatives are values formatted by code. In
-that renderer a line with every variable rendering empty is left out, which is how
-a sentence about something absent from many requests, the options already rejected with the
-customer's reason, is written in the file and still absent from the prompt when there are none.
-No tool's description names a count. The Planner's renderer is a
-plain format of the file.
+budgets, and the lines of items, wishes, and alternatives are values formatted by code. The
+Booking agent and the Planner each have a renderer of their own, and the two follow one rule: a
+line with every variable rendering empty is left out, and a variable missing from the caller or
+from the file raises. So a sentence about something absent from many requests, the options
+already rejected with the customer's reason, is written in the file and still absent from the
+prompt when there are none. The Planner's two ranking files hold both sentences on how the rows
+are listed, by day and in the parties' own order, and each request holds the one that applies.
+A line of the Planner's two files for flights may also start with a mark naming a boolean of the request, as in
+`[?whole_search]`: the line is rendered, without its mark, only where the boolean is true, and a
+mark naming no boolean raises. So a line true only of an item searched whole is absent from the
+request of an item with its search cut short, and its words stay in the file. The opposite mark,
+`[?part_search]`, opens a line true only of a search cut short. A search of stays is always
+whole, so the files for stays mark no line. Both booleans are read from one
+field of the graph's state, so exactly one of them is true in a request.
+No tool's description names a count.
 
 == Code and Model in One Agent
 
@@ -1666,16 +1678,20 @@ The rules following from it:
 . *Certain eliminations come first.* Whatever code can remove with certainty is removed before
   any model step, and a filter applying to a part runs before the parts are combined.
 . *The model translates once.* The customer's words become filters and orderings executable by
-  code: a hard filter for a requirement stated as firm and read with certainty; a soft
-  requirement, with a chosen threshold stated in words, for every other wish expressible by
-  a field; an ordering; and the things dismissed as not mattering. In doubt a requirement is
+  code: a hard filter for a requirement stated as firm and expressed with certainty, with no
+  threshold of the model's own choosing; a soft requirement, with a chosen threshold stated in
+  words, for every other wish expressible by a field; an ordering, for the least or the most of
+  something, or for a wish put above another; and the things dismissed as not mattering. In
+  doubt a requirement is
   soft: a wrong hard filter loses the right candidate for good, and a soft requirement
-  removes nothing.
+  removes nothing. A requirement depending on something not shown to the step, such as a choice
+  made for another item, is kept in words with no test, for the step shown both.
 . *Code carries the volume.* The number of model calls depends on the number of things asked
   for, never on the number of candidates: a turn prices the combinations it collects together,
   not one at a time, and a bound of the turn caps its calls whatever the plans hold.
 . *No arithmetic and no comparison in a prompt.* What code can compute is computed and shown
-  to the model as a fact, such as the wishes broken by a row, marked on the row.
+  to the model as a fact, such as the wishes broken by a row, marked on the row, those of low
+  importance apart.
 . *A liking is measured, never applied as a cutoff, and code removes only a candidate
   beaten by another.* The hard filter alone reduces a set by a requirement. One cut is made by an ordering, before
   any candidate is built: the bound on the candidates of one item, where the offers of a
@@ -1698,7 +1714,7 @@ The rules following from it:
   can reach at best before any model time is spent.
 
 The Planner's pipeline is the worked case (`01_system_overview.adoc`, the Planner): at most two model
-calls for an item, with every offer of every day handled by code between them.
+calls for an item, with every offer found handled by code between them.
 
 == What an Agent Requires of Its Model
 
@@ -2027,7 +2043,9 @@ five items, with the answers fixed in code before any run):
 ** A caution on these runs: the experiment's translation prompt taught by examples worded as
    several of its cases were, so its translation step was measured partly on sentences shown
    to the model with their answers; its ranking step, holding most of the misses, has no
-   examples. The Planner's prompts use examples on other wishes and other fields.
+   examples. The Planner's prompts use examples on other wishes, and no example chooses a figure
+   where a case judges one chosen by the translation ("The Planner's prompts written anew",
+   below).
 ** The Planner as built (2026-12-09; `components/planner/evals`, 28 cases, each right answer
    fixed in code by brute force over the simulators' offers, three runs a case; the local
    `qwen4:35b-a3b` with reasoning off): the right answer first in 64 of 84 runs, in the first
@@ -2791,6 +2809,60 @@ five items, with the answers fixed in code before any run):
 ** The cost: a validation of `same_ask` 0.08 USD and one of `request_words` 0.13 to 0.16; reading
    the runs again 0.07 USD for Booking and 0.17 for the Front Desk, beside 0.79 and 3.07 for the
    runs themselves.
+* *The Planner's prompts written anew* (2026-12-24 and 2026-12-25, Claude Haiku 5.5, three runs
+  a case; `components/planner/evals`). Each rule of the four prompts stands once, a wish's label
+  of strength decides over its words, and a wish depending on a choice made for another item is
+  kept in words with no test. The Planner before the change and the Planner with the new texts were
+  run on the same cases and simulators. The new texts were amended once between two runs of the
+  labelled cases, and the 43 cases were run on the amended ones.
+** *The 43 cases.* The right answer first on the 37 cases in 100 of 111 runs with the texts
+   before and in 101 with the new ones, and in the plan in all 111 with either; on the six with a
+   right answer away from the cheapest, in the first ten in 16 and in 18 of 18. Over the 43 cases:
+   first in 102 and 105 of 129, in the first ten in 127 and 127, and in the plan in 129 and 129.
+   An item took about 13,700 and 14,600 input tokens, 2,500 and 2,900 output tokens, and 13.1 and
+   14.5 seconds. The limits of the evaluation were met by both. One case lost
+   every first place: the wish against tight connections, first in 3 of 3 runs before and in 0 of
+   3 after.
+** *The six labelled cases.* The right answer first, in the first ten, and in the plan: the texts
+   before 18, 18, and 18 of 18, with the plan as a whole right in 12 of 15; the new texts 15, 17,
+   and 18, and 15 of 15; and the amended ones, telling the ranking too to weigh a wish by its
+   label, 16, 18, and 18, and 14 of 15. The limit fixed before the runs (first in no
+   fewer than with the texts before) was missed both times. Every first place lost was in one case,
+   a nice to have worded as a must beside a wish for the lowest price: first in 3 of 3, then in 0
+   of 3, then in 1 of 3.
+** *The cause.* The ranking puts first, far more often than not, a row marked as breaking nothing,
+   and the mark was the same for a requirement of any importance. The translation had read the nice
+   to have rightly, as of low importance; the mark dropped it, and a wish of low importance
+   overturned the parties' own order. A sentence asking the model to weigh the wish did not hold.
+   Code now shows the weight on the row: the requirements of low importance not met by a row stand
+   apart from the others broken by it, and the ranking's prompts state how the parties' order
+   stands against each part.
+** *After the change* (2026-12-25, the same cases). The six labelled cases: the right answer first
+   in 18 of 18 runs, and the plan as a whole right in 15 of 15. The 37 cases: first in 103 of 111,
+   and in the plan in all; the six with a right answer away from the cheapest, in the first ten in
+   18 of 18. Over the 43 cases: first in 108 of 129, in the first ten in 128, and in the plan in
+   129. Every limit was met. The wish against tight connections came first in 2 of 3 runs: in the
+   third the translation chose 90 minutes with no example to copy.
+** *What the change gave up.* Two cases ask for the most stars beside a liking for a total, and they
+   changed places in every run. A hotel far over that total is no longer put first (the right
+   answer first in 0 of 3 before and 3 of 3 after), and neither is a hotel a little over it, the
+   right answer of the other case (3 of 3 before and 0 of 3 after, second or fourth). The rule of
+   the order lets a requirement of normal importance put a row behind a later one, and the mark
+   does not say how far the row is from the test.
+** *An example's figure is copied.* An example of the flights translation gave a wish for an
+   unhurried change a threshold of 90 minutes, and in every run of the case on tight connections
+   the translation wrote that figure with the example's own reading; with the texts before, holding
+   no example on that field, it chose the 60 minutes of the case's rule. The example shared no
+   words, name, date or amount with the case, only the field, so the search for echoes passed it.
+   A chosen figure decides the first place through the mark: here it marked the right answer, and
+   in the case of a week in Lisbon the right stay, of six nights, came first only where "about a
+   week" was read as a range of nights, and never where it was read as exactly seven. So the check
+   of a prompt against the cases now reads the examples' tests too: an example choosing a figure is
+   refused on a field, in a direction, where a case's reference translation chooses one, computed
+   from the cases themselves (the length of a change and the hour of departure, each at least, and
+   the number of nights, as a set).
+** The cost, as printed by the runs: 0.34 to 0.38 USD for each run of the 43 cases, and 0.04 for
+   each run of the labelled cases.
 * *Local models on scoping, ordering, and proposing* (2026-12-08, on Ollama, the same 36
   runs, a proposing request of 82 alternatives; the times are rough upper bounds, measured on
   a laptop that was running other work and throttling itself, and are to be measured again

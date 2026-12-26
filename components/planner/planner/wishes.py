@@ -29,57 +29,80 @@ DIRECTIONS = ("lower", "higher")
 
 
 class PredicateText(BaseModel):
-    """A test of one field, as written by the model."""
+    """A test of one field, run by code on every choice."""
 
-    level: str = Described(description='"journey" or "item", as the schema places the field.')
+    level: str = Described(description='"journey" or "item", as listed for the field.')
     journey: int | None = Described(
         description=(
-            "The journey's number, 1 for the first, for a journey field tested on one "
-            "journey; null for every journey, and always null for an item field."
+            "The journey tested, by its number, 1 for the first; null to test a journey field "
+            "on every journey, and always null for an item field."
         )
     )
-    field: str = Described(description="A field's name exactly as in the schema.")
-    op: str = Described(description="One of == != < <= > >= in not_in.")
+    field: str = Described(description="The name of the field tested, exactly as listed.")
+    op: str = Described(description="One of == != < <= > >= in not_in, as listed for the field.")
     values: list[str] = Described(
         description=(
-            "The value as text, of the field's type: one value, or one or more for in and not_in."
+            "The value as text, in the form of the field's type: a day as YYYY-MM-DD, a time "
+            "of day as HH:MM, a whole number or a number of minutes in digits alone, an amount in "
+            "digits with at most two decimals and no currency, a code exactly as listed. One "
+            "value, or one or more for in and not_in."
         )
     )
-    reading: str = Described(description="The requirement in plain words, as read.")
+    reading: str = Described(
+        description=(
+            "The requirement in plain words, as read, with any threshold chosen for it: the "
+            "later step reads these words."
+        )
+    )
 
 
 class SoftText(BaseModel):
-    """A requirement weighed later, as written by the model."""
+    """A requirement weighed by a later step."""
 
     text: str = Described(description="The requirement, short, in the parties' sense.")
-    importance: Importance = Described(description="high, normal, or low.")
+    importance: Importance = Described(description="high, normal or low: how much it matters.")
     predicate: PredicateText | None = Described(
-        description="The requirement as a test of one field. Null when no field expresses it."
+        description=(
+            "The same requirement as a test of one field; null where no field expresses it, where "
+            "it depends on another item, or where it is a pure wish for more or less of "
+            "something, with no edge to draw."
+        )
     )
 
 
 class KeyText(BaseModel):
-    """One of the parties' ordering wishes, as written by the model."""
+    """An ordering wish: the choices with less, or with more, of one field come first."""
 
-    field: str = Described(description="A field's name exactly as in the schema; never a code.")
+    field: str = Described(description="A field's name exactly as listed; never a field of codes.")
     direction: str = Described(description='"lower" or "higher": the value preferred.')
     journey: int | None = Described(
         description=(
-            "The journey's number, 1 for the first, for a journey field on one journey; "
-            "null for every journey, and always null for an item field."
+            "The journey ordered by, by its number, 1 for the first, or null. For a journey field, "
+            "null orders by a number over every journey together (for the shortest change, by the "
+            "shortest of any journey), and by a day or a time of day of the first journey alone, "
+            "so an order by the days or the times of several journeys takes a key for each. Always "
+            "null for an item field."
         )
     )
     reading: str = Described(description="The wish in plain words, as read.")
 
 
 class Translation(BaseModel):
-    """The wishes as four lists for code to run."""
+    """The parties' wishes as four lists for code to run."""
 
-    hard: list[PredicateText] = Described(description="Tests every alternative must pass.")
+    hard: list[PredicateText] = Described(
+        description=(
+            "The firm requirements: tests every choice must pass. Code sets aside one that would "
+            "leave no choice."
+        )
+    )
     soft: list[SoftText] = Described(description="Every other requirement of the wishes.")
     order: list[KeyText] = Described(description="The ordering wishes, most important first.")
     does_not_matter: list[str] = Described(
-        description="Words of the vocabulary given: what the parties say does not matter."
+        description=(
+            "Words of the list given in the request: what the parties say does not matter, or "
+            "matters less than something they named."
+        )
     )
 
 

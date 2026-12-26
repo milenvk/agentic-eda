@@ -384,7 +384,9 @@ VARIANT = re.compile(r"(\S+) (.*?) ([\d,]+\.\d\d)(?:, (?:one ticket|\d+ tickets)
 def variants_on(line: str) -> dict[str, str]:
     """The variants open on a ranking request's line, each by its label as listed (with the
     rooms, where the rate plans differ in their rooms) to its code, in the order listed."""
-    listed = line.split(" | ")[-2]
+    parts = line.split(" | ")
+    (marks,) = [n for n, part in enumerate(parts) if part.startswith("breaks: ")]
+    listed = parts[marks - 1]
     return {
         found[2]: found[1] for found in (VARIANT.fullmatch(part) for part in listed.split("; "))
     }

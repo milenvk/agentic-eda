@@ -210,7 +210,7 @@ book's spine runs through it anyway, because every pattern attaches to the trip'
   cancellation terms, and optionally a backup, another Stay with a fare of its own, which may
   have a backup of its own where one is known), every ticket and stay fare carrying its Offer
   (supplier, offer id, price, validity), each fare its bases and the likings broken by it; or none,
-  with an `unavailable_reason`, when the suppliers offer nothing or the item's window is wider
+  with an `unavailable_reason`, when the search finds no offer or the item's window is wider
   than the Planner searches. The Planner keeps no record of
   its plans: the plans stored by booking are the only record. Activity and car are item kinds
   named by the design and added to the contract when something can plan them.
@@ -728,7 +728,7 @@ book.
   twice in a trip), its words, the parties asking it (one or more, by number), where it
   applies (some of the trip's items, or the whole trip), and a strength (`must`, `important`,
   or `nice to have`). A must is a weight read by the models and a filter in the Planner where a
-  field expresses it, never a check of code. Each plan request carries the words of its item's
+  test of a field expresses it with certainty, never a check of code. Each plan request carries the words of its item's
   wishes and of the trip-wide ones. `TripCreated` and `TripChanged` publish the list in force.
 
 | confirmation
@@ -1315,20 +1315,42 @@ Planners, the Booking agent, the audit consumer, and the airline and hotel simul
   *The translation.* The planner node reads the request's wishes once, fields rendered by the
   Planner's own template `item_wishes` (the wishes applying to the item, then those judged
   across the whole), and writes four things for code to run against the fields of the
-  supplier's offers, shown to it as a schema: a hard filter, predicates for the requirements stated as firm and read with certainty, each
-  with its reading in words ("no early flights" read as a departure at 10:00 or later), a
-  liking never among them; soft predicates for every other wish expressible by a field, each
-  with a chosen threshold, its reading, and its importance ("anxious on tight connections"
-  read as a connection of at least an hour); the parties' ordering wishes as keys, the most
-  important first ("the cheaper the better"); and the things dismissed by the parties as
-  not mattering ("the price matters more than the day"). A predicate is a field, a
+  supplier's offers, shown to it as a schema: a hard filter, predicates for the requirements
+  stated as firm and expressed by a test with certainty, each with its reading in words
+  ("nonstop only" read as no stop on any journey), and never among them a liking, a wish with
+  nothing to say that it is firm ("a nonstop flight, please"), or a firm wish needing a
+  threshold of the model's own choosing ("no early flights"). A wish's label of strength
+  decides how firm it is, whatever its words, since the strength may be newer than they are;
+  with no label the words decide. The second thing is soft predicates for every other
+  wish expressible by a field, each with a chosen threshold, its reading, which names the
+  threshold, and its importance ("anxious on tight connections" read as a connection of at
+  least an hour), a wish labelled nice to have being of low importance, while a wish expressed by
+  no field is a soft requirement in words alone. The third is the
+  parties' ordering wishes as keys, the most important first, where the parties ask for the
+  least or the most of something ("the cheaper the better") or put the wish above another. The
+  fourth is the things dismissed by the parties as not mattering ("the price matters more than
+  the day"). The first key orders the rows whatever else they offer, so a liking for less or
+  more, or a wish asking for neither the least nor the most ("a reasonable price"), is no key:
+  it stays a soft requirement, weighed by the ranking.
+  Each wish goes in one of the four, and a wish needing two tests ("land by 20:00 the same
+  day") is two predicates.
+  A wish depending on a choice made for another item (another party's flights, or another
+  booking of the same party, such as the hours between two tickets bought apart) is a soft
+  requirement in words alone, with no predicate and no key. The request does not hold that
+  choice, so any figure would be a guess, and a filter on a guess loses the right choice before
+  any step has seen both items. The Booking agent's proposing turn judges the wish, with every
+  item shown. The dependence decides, and not the place of the wish in the request: a wish
+  judged across the whole and settled by this item alone (an airline refused on every leg) is
+  translated like any other, since a scoping turn ending with no accepted call places the whole
+  text there.
+  A predicate is a field, a
   comparison, and values written as text, and code checks it against the schema before
   running it: one not fitting the schema is dropped and counted, never repaired, and the
   plan's note says how many were dropped.
-  *Code, in between.* The search fetches every offer of every day of the window (for each
-  journey its one-way tickets, and for each group of two journeys or more the tickets
-  covering the group, on each combination of days in travel order), applies the hard filter to
-  the offers, and builds every candidate. A candidate is one way of covering every journey of
+  *Code, in between.* The search fetches, for each journey, its one-way tickets on every day of
+  the window, and for each group of two journeys or more the tickets covering the group, on each
+  combination of days in travel order, within one budget of searches (described below). Code
+  applies the hard filter to the offers, and builds every candidate. A candidate is one way of covering every journey of
   the item once with tickets: code takes each way of splitting the journeys into tickets (two
   ways for two journeys, five for three, fifteen for four: a return, two one-way tickets, a
   return with a one-way ticket between its journeys, two returns one inside the other) with
@@ -1348,7 +1370,13 @@ Planners, the Booking agent, the audit consumer, and the airline and hotel simul
   in the morning" does not keep it. An item of more journeys than the planning contract's
   `MOST_JOURNEYS`, five, is covered in the two plain ways only (one ticket for every journey,
   or one ticket a journey), since the ways of splitting grow past any use, and the plan's note says so. A hard predicate leaving nothing is
-  dropped, and the plan's note says that the must could not be met. The candidates built are
+  set aside, and the plan's note says that no choice still open at its turn met the must: the
+  musts are applied one after another, so a choice meeting this one may have been removed by one
+  before it. Where the search was cut short by its budget, or where the bound on candidates left
+  offers out before a predicate on the whole item was tested (both below), a choice not read may
+  meet the must too, and the note says that not every choice was compared.
+  The reason of a plan with no alternative keeps the same distinction, for a journey with no
+  flight found and for journeys never lining up. The candidates built are
   bounded by a constant in code (`MOST_CANDIDATES`, 250,000, reached by an item of four
   journeys, or of three with a window on each): above it, code first keeps each journey's best
   one-way tickets by the order described below, as many as fit, then where still needed the
@@ -1384,15 +1412,28 @@ Planners, the Booking agent, the audit consumer, and the airline and hotel simul
   asked for, and the days moved from the days asked for, without the terms dismissed by the
   parties.
   *The ranking.* The rank node is sent the rows, each marked by code with the soft predicates
-  broken by it, and every requirement. The rows are listed in the parties' own order where
+  broken by it, those of low importance apart from the others, and every requirement with its
+  importance. The rows are listed in the parties' own order where
   they stated one, so that the model is never asked to find the lowest of sixty totals, and by
   day otherwise. The model orders the rows best first, naming each by the code of the fare
   chosen (every fare of every row has a code of its own, and the answer's schema allows those
-  codes only, so that the model never copies a fare's text) and saying what it gives up. Code
-  reads the first 30 entries naming a row shown, one entry a row (`RANKED_AT_MOST`, the value
-  of the measured runs), and drops and counts every other entry. The words of what
-  a row gives up are the model's, cut at a word to 300 characters (`GIVES_UP_AT_MOST`), and
-  are kept as the alternative's rationale after its place ("Ranked 2 of 14 by the model for
+  codes only, so that the model never copies a fare's text) and saying what it gives up. It
+  takes a requirement's weight from the importance written by the translation, which has read
+  the wish's label of strength and the parties' emphasis, and does not read them again. Where
+  the parties gave an order, a broken requirement of high or normal importance may put a row
+  behind a later one breaking none, and a requirement of low importance decides only between
+  rows counted as equal by the order: the order holds a wish for the least or the most of
+  something, or one put above another, so it comes first by the parties' own word. The ranking
+  weighs every wish but one
+  depending on a choice made for another item: for such a wish it names choices differing in
+  what the wish turns on, so that one of them can fit. An
+  answer holding one code never shown does not fit the schema, so the whole ranking is lost:
+  the rows stay in code's order, and the plan's note says that the wishes were not weighed in
+  the ranking. Of an answer fitting the schema, code reads the first 30 entries, one entry a
+  row (`RANKED_AT_MOST`, the value of the measured runs), and drops and counts every other
+  entry. The words of what
+  a row gives up are the model's, asked for in one short sentence and cut at a word to 300
+  characters (`GIVES_UP_AT_MOST`), and are kept as the alternative's rationale after its place ("Ranked 2 of 14 by the model for
   the parties' wishes. It gives up: ..."); every fact of an alternative (its flights,
   times, prices, and offers) is code's. A row never listed is passed over. A single row is
   not ranked, and the plan's note then says nothing of a ranking. The plan holds the ranked
@@ -1458,20 +1499,34 @@ Planners, the Booking agent, the audit consumer, and the airline and hotel simul
   in words.
   A plan holds at most 64 alternatives, including, where there is one on the dates asked for, the cheapest, the fastest, and the
   best value. The Planner guards its own search: a journey's window of more than three days either way,
-  a stay's range at either end of more than seven days, or an item needing more than 600
-  searches of a supplier (`MOST_SEARCHES`; four journeys with a window of three days on each
-  need about 4,100, and three such journeys about 510; with a window of one day either way,
-  the windows not overlapping, five journeys need 1,023, four need 255, and four with two days
-  either way 1,295), or an item of more than eight journeys (`MOST_JOURNEYS_SEARCHED`, the
+  a stay's range at either end of more than seven days, or an item of more than eight journeys (`MOST_JOURNEYS_SEARCHED`, the
   Planner's own bound, set by the airline's timeout), or a stay ending on or before the day it
   begins, is searched on no day and answered with a plan with no alternative and its reason.
   The guard on the journeys stays as the Planner's own defence, for a request composed in
   planning's language directly: no request built by booking's classes reaches it, since
   booking's item refuses more than five journeys (`MOST_JOURNEYS`, declared by the planning
-  contract) where a request is built. The search bound has no such check: the journeys' count is refused where a request is
-  built, while the searches grow with the journeys and their windows together, so a request
-  within the contract can be answered with no alternative, and the Booking agent then asks the
-  customer (`nothing found`, with the Planner's reason). A plan request for a stay always
+  contract) where a request is built.
+  An item of flights within these guards is always searched, on a budget of 600 searches of the
+  airline (`MOST_SEARCHES`), since the searches grow with the journeys and their windows together.
+  An item needing no more is searched whole: three journeys with a window of three days either way
+  need about 510 searches, and four with one day either way, the windows not overlapping, 255.
+  Past the budget (five journeys with one day either way need 1,023, four with two days 1,295, and
+  four with three days about 4,100), code spends it in a fixed order. Every one-way ticket on every
+  day of the window comes first, so that each journey is searched on each of its days. Then come
+  the tickets of several journeys, round by round, by the days moved from the days asked for over
+  every journey of the ticket; in a round, the tickets of fewer journeys come first, then those of
+  the earlier journeys, then those of the earlier days. The order is by days moved and not by
+  price, since the cut and the ranking count a day moved as a cost too, while a price decides only
+  where the parties say so. The plan's note says that the search was cut short and how many days
+  moved it covers, and neither request to the model then says that code holds every offer. The
+  ranking's request says how far the search went, and that a must set aside may be met by a choice
+  not found; a row on days past those searched in full ends with words saying that perhaps not
+  every ticket was searched for, so that the model adds up no days. All of this is read from one field
+  of the graph's state (`left_out`), kept by a plan with no alternative too. What the order leaves out is accepted: past the budget, a ticket of several
+  journeys on days far from the days asked for is not found. The loss is largest where the parties
+  say that the days do not matter and the cost comes first, since an order by days then follows
+  a liking not theirs; a case of the Planner's evaluation (`RESIDUE`) shows it.
+  A plan request for a stay always
   states its rooms (the number stated by the request, or, where it states none, Booking's
   fallback of one room per party of the item). The Planner's own fallback differs, one room
   for a stay stating none, and is never reached from Booking; neither fallback is the
