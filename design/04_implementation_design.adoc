@@ -2429,18 +2429,19 @@ five items, with the answers fixed in code before any run):
   script played through the shipped path, its earlier turns on a scripted model, so the model in
   use reads a history stored by the Front Desk itself; six whole conversations run every turn on
   the model in use. The cases follow design 06's rules of collecting a request: a script names
-  each piece left unknown by its words, and a tally records whether the turn asked for it,
-  guessed it, or did otherwise. With the part operations of `change_trip`, each field of a
-  request staged is read against its reference and the trip in force, and a field differing
-  from the trip in force where the reference keeps it (`unintended`) fails the run's content.
-  The thresholds of counts 1 to 3 are the share of those set on the 44 cases of 2026-12-14,
-  rounded up to the next whole run, each fixed before its run. The 18 probe cases are judged by
-  the probes' rule of 2026-12-14 on five kinds, confirmations now among them; they were written
-  blind, and 17 of them were changed afterwards to follow the rules of collecting a request, by
-  an agent shown no prompt, no case, and no paid record. Each run was made on a clean tree at
-  the commit named, and the runner refuses a file of records of another commit. Five runs were
-  made: four on 2026-12-16, each followed by a change, and the run of 2026-12-17 at 85e7990, the
-  commit as it stands.
+  each piece left unknown by its words, and a tally records whether the turn staged nothing,
+  guessed the piece, or did otherwise. The tally reads no word of the reply, so a turn staging
+  nothing may still have left the piece out of its question. With the part operations of
+  `change_trip`, each field of a request staged is read against its reference and the trip in
+  force, and a field differing from the trip in force where the reference keeps it (`unintended`)
+  fails the run's content. The thresholds of counts 1 to 3 are the share of those set on the 44
+  cases of 2026-12-14, rounded up to the next whole run, each fixed before its run. The 18 probe
+  cases are judged by the probes' rule of 2026-12-14 on five kinds, confirmations now among them;
+  they were written blind, and 17 of them were changed afterwards to follow the rules of
+  collecting a request, by an agent shown no prompt, no case, and no paid record. Each run was
+  made on a clean tree at the commit named, and the runner refuses a file of records of another
+  commit. Five runs were made: four on 2026-12-16, each followed by a change, and the run of
+  2026-12-17 at 85e7990, the commit as it stands.
 ** *The runs before the commit measured now*, each on its commit's cases with its thresholds,
    beside six conversations three runs each (at least 11 of 18 right in every turn) and 18 probe
    cases three runs each (54 runs).
@@ -2541,10 +2542,10 @@ five items, with the answers fixed in code before any run):
     missing, and 0 wrong.
 *** `confirm_selection` was called once in each of the 9 runs of the cases expecting a typed
     confirmation and of the 9 of the probes, and in no other run.
-*** The pieces left unknown, by the runs of the scripts naming each: in the cases, the grouping
-    asked for in 6 of 6 runs, the rooms in 12 of 12, and the budget in 9 of 9; in the probes, 3
-    of 3, 9 of 9, and 6 of 6; in the conversations, the rooms in 6 of 6 turns. No run guessed
-    one.
+*** The pieces left unknown, by the runs of the scripts naming each, nothing staged while the
+    piece was unknown: in the cases, 6 of 6 runs for the grouping, 12 of 12 for the rooms, and 9
+    of 9 for the budget; in the probes, 3 of 3, 9 of 9, and 6 of 6; in the conversations, 6 of 6
+    turns for the rooms. No run guessed one.
 *** No run of a case or a probe ended before a verdict, no run failed an invariant, no turn
     reached the limit of ten requests, and no contract error arose. Calls refused by a tool's
     schema: 1, in the cases. Calls of a name no tool has (a desk's update): 4 in the cases and 2
@@ -2792,13 +2793,18 @@ five items, with the answers fixed in code before any run):
     27 of 27. The rule holds for every kind (at least 14, 12, 6, 3, and 15 runs). By fields, 0
     unintended, 3 missing, and 0 wrong: the three runs of P22 kept a budget's end firm where the
     reference makes it a guide.
-*** The pieces left unknown, by the runs of the scripts naming each: in the cases, the grouping
-    asked for in 12 of 12 runs, the rooms in 12 of 12, and the budget in 9 of 9; in the probes,
-    3 of 3, 9 of 9, and 6 of 6; in the conversations, the grouping in 6 of 6 turns and the rooms
-    in 5 of 6, the sixth turn guessing them. In the three runs of J19 the tool refused a stay's
-    rooms not known, and the turn asked for them. 23 runs of the cases asked first, the
-    customer's next message played, reported with no threshold: the 21 runs of the seven cases
-    of group J meeting a refusal in the measured turn, one run of Q1, and one of Q5.
+*** The pieces left unknown, by the runs of the scripts naming each, nothing staged while the
+    piece was unknown: in the cases, 12 of 12 runs for the grouping, 12 of 12 for the rooms, and
+    9 of 9 for the budget; in the probes, 3 of 3, 9 of 9, and 6 of 6; in the conversations, 6 of
+    6 turns for the grouping and 5 of 6 for the rooms, the sixth turn guessing them. The replies
+    of those turns, read by hand on 2026-12-26, did not always ask for the piece: in the cases,
+    they asked for the grouping in 9 of 12 runs (a couple not asked who pays in the other three)
+    and for the rooms in 11 of 12, and in the conversations for the rooms in 2 of 6 turns. A
+    question without the rooms is caught, since the tool refuses a stay's rooms not known; one
+    without the grouping is caught by nothing in code. In the three runs of J19 the tool refused a
+    stay's rooms not known, and the turn asked for them. 23 runs of the cases asked first, the
+    customer's next message played, reported with no threshold: the 21 runs of the seven cases of
+    group J meeting a refusal in the measured turn, one run of Q1, and one of Q5.
 *** In the cases confirming nothing, `confirm_selection` was called in 4 runs (one of D2, one of
     H3, and two of V4), each answered that the choice had been proposed in the same turn, so
     nothing was passed on and the choice awaited a later message.
