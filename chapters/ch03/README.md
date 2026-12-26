@@ -191,8 +191,8 @@ Observe in the watch terminal, in order:
    code. `booking-agent-1` publishes `booking.ProposalReady` with its `proposal_reference`, the
    trip reference and the proposal's number within the trip (`4SZLCW-1`).
 7. `demo-1` lists the options, each with its total, its picks, and what it breaks: `gives up`
-   for a wish not met, in the wish's own words and with the names of the parties left without
-   it, copied by code from the id and the numbers named by the model, and
+   for a wish not met, in the wish's own words, quoted, and with the names of the parties left
+   without it, copied by code from the id and the numbers named by the model, and
    `passes the soft limit on the whole trip` for the budget passed, with the amount computed by
    code. A budget has no number: no two budgets of a trip cover the same items, so a budget is
    named by what it covers. An option breaking neither says `breaks nothing`. The suggestions
