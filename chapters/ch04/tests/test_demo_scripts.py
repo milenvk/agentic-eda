@@ -4,9 +4,9 @@ and the in-memory broker in Kafka's place.
 - The customer of Acts 1 and 2: its loop ends in four ways, decided by code. The awaited fact
   of the trip created in the run ends it with exit code 0; the cap of twelve messages, the act's
   time limit and a failed model call each end it with an error, saying where it stopped. The
-  model answers by a tool call: `send` posts its text, and `wait` posts nothing. An answer
-  calling no tool, or both, is asked again once, then taken as waiting. A model that only waits
-  ends at the time limit, and no message is posted twice under one id.
+  model answers by a tool call: `send` posts its text, and `wait` posts nothing. A model calling
+  no tool, or both, is told so and asked again once, then taken as waiting. A model that only
+  waits ends at the time limit, and no message is posted twice under one id.
 - The customer's model call: the reader's model, the two tools, and each of the two settings of
   every model call only when it is set.
 - The agency's entries, as the scripts show them and hand them to the customer's model: by the
@@ -418,8 +418,15 @@ async def test_an_answer_calling_neither_tool_alone_is_asked_again_once_then_wai
         ending = await Conversation(ACT_1, "the goal", model, chat, heard, within=0.5).run()
 
     assert ending.status == 1 and chat.posted == []
-    # Asked at the start and once again, with the same request, and no frame came after.
-    assert len(model.asked) == 2 and model.asked[0] == model.asked[1]
+    # Asked at the start and once again, the second request ending with the correction, and no
+    # frame came after.
+    assert len(model.asked) == 2
+    first, second = model.asked
+    assert second[:-1] == first[:-1]
+    assert second[-1] == {
+        "role": "user",
+        "content": f"{first[-1]['content']}\n\n{customer.CORRECTION}",
+    }
     shown = capsys.readouterr().out
     assert shown.count("asked once more") == 1
     assert "taken as waiting" in shown and "Anna waits." in shown

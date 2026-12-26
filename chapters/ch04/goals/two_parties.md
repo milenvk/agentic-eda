@@ -5,7 +5,7 @@ What you want is a new trip to Lisbon for yourself and your colleague David Chen
 - You fly from New York to Lisbon on $leave. David flies from London to Lisbon on $david_leaves, and his flight may leave a day earlier or a day later, where that day is cheaper.
 - You share a hotel in Lisbon from $david_leaves to $home, one room each.
 - On $home each of you flies home: you to New York, David to London.
-- You can spend roughly 8,000 USD on the whole trip. It is a rough figure, not a hard limit.
+- You and David each pay your own way. The whole trip, for the two of you, can cost roughly 8,000 USD. It is a rough figure, not a hard limit.
 - You would like an aisle seat on your own flights, and the travellers would like a hotel with a view of the river.
 
 This trip is new, whatever the conversation already holds. You may have asked the agency for a trip like it before, and the agency may still hold that earlier trip: leave it as it is, and ask nothing about it.

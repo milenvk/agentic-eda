@@ -205,9 +205,10 @@ Observe in the watch terminal. What every run shows:
    its end and its limits, then `Anna writes:` and her request, in words written by her model
    from the goal. Each time her model calls `wait`, `demo-1` prints `Anna waits.`, and after
    each 30 seconds with nothing new, `Still waiting...`. Where an answer calls neither tool alone,
-   the model is asked once more, under the line `The customer's model gave no single call of
-   send or wait: asked once more.`, and a second such answer is taken as waiting. The line is
-   routine, printed in some runs on the book's default model too.
+   the model is told that nothing of its answer reached the agency and asked once more, under the
+   line `The customer's model gave no single call of send or wait: asked once more.`, and a second
+   such answer is taken as waiting. The line is routine, printed in some runs on the book's
+   default model too.
 2. `front-desk-1` receives `customer.ChatCustomerSent`, keyed by Anna's customer id, and its
    first activation stores the message with no model and publishes
    `customer.MessageReceived`, with the message's `seq` and its `channel`. `chat-channel-1`
@@ -329,9 +330,9 @@ customer the reading of the wishes, and one sentence of the customer corrects it
 ## Act 2: two parties and a journey that may move a day
 
 The second conversation, on the goal in [goals/two_parties.md](goals/two_parties.md): Anna
-flies from New York and David from London; they share a hotel in Lisbon, and each flies home
-on the same day. David's flight may leave a day earlier or later where that day is cheaper.
-Anna names the people of the trip in a word of her own, as a customer may. The act ends on the
+flies from New York and David from London; they share a hotel in Lisbon, fly home on the same
+day, and pay each their own way. David's flight may leave a day earlier or later where that day is
+cheaper. Anna names the people of the trip in a word of her own, as a customer may. The act ends on the
 first `booking.ProposalReady` of the trip created in the run, and stops after six minutes:
 
 ```sh

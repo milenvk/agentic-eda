@@ -12,8 +12,8 @@ its kind told by the frame's field: the front desk's words, or a record of the a
 line of its text indented under its label; at column 0 too, the label of a record's ask, and under
 the front desk's words a marker for each request sent. The two tools: `send`, with a message posted
 over HTTP under a `client_msg_id` generated for it in this run, or `wait`. Code reads which tool was
-called, never the answer's words. An answer calling no tool, or both, is asked again once, then
-taken as waiting, and the script says so.
+called, never the answer's words. An answer calling no tool, or both, is asked again once, told that
+nothing of it reached the agency, then taken as waiting, and the script says so.
 The model never ends the act: code does, in one of four ways.
 
 - The act's awaited fact, read through the port, for the trip created in this run:
@@ -53,6 +53,11 @@ GOALS = Path(__file__).parent / "goals"
 CAP = 12  # the most messages the customer sends in one run of an act
 # The first request's one message besides the goal, before the agency has written anything.
 OPENING = "The chat is open, and the agency has written nothing yet."
+# The end of a second request, where the first answer called neither tool alone.
+CORRECTION = (
+    "A note from the chat, not from the agency: your last answer reached nobody, because it did "
+    "not call exactly one of your two tools. Call `send`, with the message as its text, or `wait`."
+)
 NAMES = {ANNA: "Anna"}
 DAY = timedelta(days=1)
 
@@ -250,11 +255,13 @@ class Conversation:
         print(f"\n  {self._done()}", flush=True)
         return ending
 
-    def messages(self) -> list[dict]:
+    def messages(self, correction: str | None = None) -> list[dict]:
         """The model's request: the goal, the opening, and the conversation so far, the
-        customer's messages as the model's own and the agency's run together between them."""
+        customer's messages as the model's own and the agency's run together between them, then
+        the correction of an answer that called neither tool alone, where there is one."""
         sent = [{"role": "system", "content": self.goal}, {"role": "user", "content": OPENING}]
-        for role, text in self.said:
+        correcting = [("user", correction)] if correction else []
+        for role, text in self.said + correcting:
             if role == "user" and sent[-1]["role"] == "user":
                 sent[-1] = {"role": "user", "content": f"{sent[-1]['content']}\n\n{text}"}
             else:
@@ -285,8 +292,8 @@ class Conversation:
                     return self._ends()
 
     async def _answer(self) -> Answer:
-        """The model's answer, asked once more where it calls neither tool alone, and taken as
-        waiting where the second answer does not either."""
+        """The model's answer. Where it calls neither tool alone, the model is told so and asked
+        once more, and a second such answer is taken as waiting."""
         answer = answer_of(await self.ask(self.messages()))
         if answer is not None:
             return answer
@@ -294,7 +301,7 @@ class Conversation:
             "\nThe customer's model gave no single call of send or wait: asked once more.",
             flush=True,
         )
-        answer = answer_of(await self.ask(self.messages()))
+        answer = answer_of(await self.ask(self.messages(CORRECTION)))
         if answer is not None:
             return answer
         print("Again no single call of send or wait: taken as waiting.", flush=True)
