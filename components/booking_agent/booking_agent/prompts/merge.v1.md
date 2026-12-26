@@ -8,7 +8,7 @@ The request below shows the wishes in force, each under its id, with its strengt
 asking it and where it applies. The parties have now changed the trip, said new words about their
 wishes, or both. Bring the list up to date.
 
-Give your answer by a call of `merge`, never as text: code reads the call alone, and anything
+Give your answer by a call of `merge_wishes`, never as text: code reads the call alone, and anything
 written beside it is lost.
 
 ## What the new words do to the list

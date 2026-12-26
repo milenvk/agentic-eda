@@ -1590,8 +1590,8 @@ Planners, the Booking agent, the audit consumer, and the airline and hotel simul
   new words (the merge turn, on a change, where it is due), then the plan requests, or the
   combination and the proposing turn. Three `LlmAgent` sub-agents hold the model's part. Their
   tools are the Trip's intent-named operations, each ending its turn when accepted (`scope`
-  calls the operation `scope`, `merge` calls `merge`, and `propose` calls `present` or
-  `request_clarification`).
+  calls the operation `scope_wishes`, `merge` calls `merge_wishes`, and `propose` calls
+  `present` or `request_clarification`).
   The Trip decides (an operation checks
   its invariants in memory and returns its events), the store writes (the activator loads the
   Trip before the activation and commits it after, with any Plan created in the activation, so

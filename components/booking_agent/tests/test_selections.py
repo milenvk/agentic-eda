@@ -709,7 +709,7 @@ def asked_since(first: dict, again: dict, *wishes: ReadWish) -> tuple[Trip, list
     trip.approve(selected(trip, 1), ids=ids)
     words = "; ".join(wish.wish for wish in wishes)
     assert trip.change(change_requested(trip, ROUND, preferences=words)) is None
-    trip.merge(added=list(wishes), changed=[], withdrawn=[])
+    trip.merge_wishes(added=list(wishes), changed=[], withdrawn=[])
     plans = [*recorded, *answer_with(trip, trip.request_planning(recorded, ids=ids), again)]
     assert trip.combine(plans, ids=ids) == []
     return trip, plans
@@ -745,7 +745,7 @@ def test_an_item_added_since_is_held_for_a_wish_of_the_approval_applied_to_it():
     trip.approve(selected(trip, 1), ids=ids)
     assert trip.change(change_requested(trip, with_added(ROUND))) is None
     quiet = for_items("quiet", 2, 3, items=(1, 2, 3)).model_dump() | {"id": "w1", "wish": None}
-    trip.merge(added=[], changed=[ChangedWish(**quiet)], withdrawn=[])
+    trip.merge_wishes(added=[], changed=[ChangedWish(**quiet)], withdrawn=[])
     loud = breaking(quoted(stayed(d(11), d(12), [90]), "h8"), "quiet")
     added = {3: [loud, quoted(stayed(d(11), d(12), [120]), "h9")]}
     plans = [*recorded, *answer_with(trip, trip.request_planning(recorded, ids=ids), added)]
@@ -919,10 +919,11 @@ def test_every_operation_is_synchronous():
     """The calls of one model response run one after another, in their order."""
     operations = [
         "open",
-        "scope",
+        "scope_wishes",
         "scope_unanswered",
         "created",
         "changed",
+        "merge_wishes",
         "merge_unanswered",
         "request_planning",
         "record_answer",

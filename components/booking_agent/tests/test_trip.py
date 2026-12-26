@@ -1,4 +1,4 @@
-"""The Trip as plain Python: its state, its status, and the operations `open`, `scope`,
+"""The Trip as plain Python: its state, its status, and the operations `open`, `scope_wishes`,
 `request_planning`, `record_answer` and `change`, with their guards. The wishes read and kept
 by a change are tested in `test_wishes.py`. Every expected value is
 written by hand. Today is 1 February 2027 on the Trip's clock; the trips travel in March 2027
@@ -473,7 +473,7 @@ def test_a_scripted_scope_answer_reaches_exactly_its_items_briefs():
     trip = Trip(trip_id=1)
     trip.open(requested(SHARED, preferences=SHARED_WORDS))
     assert trip.scoping_due
-    trip.scope(
+    trip.scope_wishes(
         [
             for_items("a window seat", 1),
             for_items("a quiet hotel", 3),
@@ -503,7 +503,7 @@ def test_a_scope_answer_leaving_an_item_unanswered_is_refused():
     )
     fault = "^the wish 'a window seat' does not say whether it applies to item 3: [^;]*$"
     with pytest.raises(Refused, match=fault):
-        trip.scope([unanswered, for_items("a quiet hotel", 3)])
+        trip.scope_wishes([unanswered, for_items("a quiet hotel", 3)])
     assert trip.scoping_due and trip.revision.wishes == []
 
 
@@ -515,16 +515,16 @@ def test_every_other_refusal_of_a_scope_answer_states_its_reason():
     twice = for_items("a view", 3)
     twice = twice.model_copy(update={"items": [*twice.items, answer(3, False)]})
     with pytest.raises(Refused) as refusal:
-        trip.scope([absent, for_items("no stop"), twice])
+        trip.scope_wishes([absent, for_items("no stop"), twice])
     assert str(refusal.value) == (
         "the wish 'a pool' answers for item 4, absent from the trip: answer for the items listed; "
         "the wish 'no stop' applies to no item: mark it as judged across the trip, by scope "
         "`trip` with `items` empty; "
         "the wish 'a view' answers twice for item 3: give one answer for each item"
     )
-    trip.scope([for_items("a quiet hotel", 3)])
+    trip.scope_wishes([for_items("a quiet hotel", 3)])
     with pytest.raises(Refused, match="^the trip is not waiting for a scope: "):
-        trip.scope([for_items("a quiet hotel", 3)])
+        trip.scope_wishes([for_items("a quiet hotel", 3)])
 
 
 def test_planning_waits_for_the_scope():
@@ -549,7 +549,7 @@ def test_a_trip_without_free_text_is_not_scoped():
     assert not trip.scoping_due
     assert trip.revision.wishes == []
     with pytest.raises(Refused, match="not waiting for a scope"):
-        trip.scope([across("anything")])
+        trip.scope_wishes([across("anything")])
 
 
 def test_a_change_of_a_budget_alone_asks_no_merge_and_keeps_the_recorded_wishes():
@@ -1027,7 +1027,7 @@ def test_a_scope_of_no_wish_is_accepted_and_no_wish_applies_to_any_item():
     """The model may find that the free text holds no wish."""
     trip = Trip(trip_id=1)
     trip.open(requested(PAIR, preferences="a quiet hotel"))
-    trip.scope([])
+    trip.scope_wishes([])
     assert not trip.scoping_due and trip.revision.wishes == []
     assert [each.request.wishes for each in trip.request_planning(ids=ids)] == [[], []]
 
@@ -1037,7 +1037,7 @@ def test_a_wish_judged_across_the_trip_with_item_answers_is_refused():
     trip.open(requested(PAIR, preferences="a quiet hotel"))
     fault = "^the wish 'a quiet hotel' is judged across the trip, so it answers for no item: [^;]*$"
     with pytest.raises(Refused, match=fault):
-        trip.scope([across("a quiet hotel").model_copy(update={"items": [answer(2, True)]})])
+        trip.scope_wishes([across("a quiet hotel").model_copy(update={"items": [answer(2, True)]})])
     assert trip.scoping_due
 
 

@@ -1133,8 +1133,8 @@ model an adapter concern. The activator owns five things.
    may run is the operation's own rule, and a model may call several in one response. An
    operation's tool ends its turn after the calls of that response have run, also with no
    event, when its operation returns none (the
-   Booking agent's `Trip.scope` and `Trip.merge`, which record state only), after which the
-   activation's code goes on: one activation may hold a merge turn, facts answered by code,
+   Booking agent's `Trip.scope_wishes` and `Trip.merge_wishes`, which record state only), after
+   which the activation's code goes on: one activation may hold a merge turn, facts answered by code,
    and a proposing turn, its accepted call adding its event last. The Booking agent publishes `booking.TripCreated`, `booking.TripChanged`
    or `booking.ProposalRejected` together with the `planning.PlanRequested` events caused by it, from
    the one activation committing the Trip, and consumes none of its own facts, so no request
@@ -1224,8 +1224,8 @@ model an adapter concern. The activator owns five things.
   experimental flag, off by default). Each such tool hands its operation's returned event to
   `answer` and sets ADK's `skip_summarization`, which ends the LLM's turn without another
   call, since nothing said after the decision is read; the tool of an operation
-  returning no event (`Trip.scope`, `Trip.merge`) sets it too, ending its turn with no event (without it ADK
-  calls the model again); a second call in one response runs too, and is accepted or refused
+  returning no event (`Trip.scope_wishes`, `Trip.merge_wishes`) sets it too, ending its turn
+  with no event (without it ADK calls the model again); a second call in one response runs too, and is accepted or refused
   by its operation's own rule; and a tool returns the library's `Refused` or a validation
   error to the LLM as the tool's result. The second are the framework's own tools, written in
   the component beside its state, for logic that reads and decides nothing: such a tool
@@ -1360,8 +1360,8 @@ promised.
    working memory and the activation's trace, never an aggregate's state. The Booking agent's
    ADK session, keyed by the trip like every activation's, accumulates each activation's events
    as the trip's reasoning trace. Its three `LlmAgent` sub-agents, `scope` (the tool
-   `Trip.scope`), `merge` (the tool `Trip.merge`), and `propose` (the tools `Trip.present`
-   and `Trip.request_clarification`), are each sent a text built for every activation from the Trip loaded by the activator,
+   `Trip.scope_wishes`), `merge` (the tool `Trip.merge_wishes`), and `propose` (the tools
+   `Trip.present` and `Trip.request_clarification`), are each sent a text built for every activation from the Trip loaded by the activator,
    which is ch 6's stateless rule applied to a
    framework that would otherwise re-send the history. Whatever event activated the agent, a
    request of any of the three holds the text built for it and no event's payload, and
@@ -1928,8 +1928,8 @@ What each agent asks of its model, and its largest request:
 
 | Booking agent (ADK)
 | Three turns, each ended by one accepted call of an operation with arguments holding lists of
-  objects: the scoping turn's `scope` (each wish with the parties asking it, its strength,
-  and its items; the tool ends its turn and adds no event), the merge turn's `merge` (the
+  objects: the scoping turn's `scope_wishes` (each wish with the parties asking it, its strength,
+  and its items; the tool ends its turn and adds no event), the merge turn's `merge_wishes` (the
   wishes added, the wishes changed under their ids, and the ids withdrawn; the tool ends its
   turn and adds no event), and the proposing turn's `present` (up to ten options, each naming one fare
   for every item by its code, with each wish given up by its id and the numbers of the parties

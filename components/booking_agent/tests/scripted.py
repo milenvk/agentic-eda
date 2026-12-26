@@ -72,8 +72,8 @@ def says(text: str, *, model: str = MODEL, times: int = 1, **match) -> dict:
     return {"model": model, "answer": {"content": text}, "times": times, **match}
 
 
-def scope(*wishes: dict) -> dict:
-    return call("scope", wishes=list(wishes))
+def scope_wishes(*wishes: dict) -> dict:
+    return call("scope_wishes", wishes=list(wishes))
 
 
 def wish(
@@ -92,10 +92,10 @@ def wish(
     return {**asked, "scope": "items", "items": items}
 
 
-def merge(
+def merge_wishes(
     added: Sequence[dict] = (), changed: Sequence[dict] = (), withdrawn: Sequence[str] = ()
 ) -> dict:
-    return call("merge", added=list(added), changed=list(changed), withdrawn=list(withdrawn))
+    return call("merge_wishes", added=list(added), changed=list(changed), withdrawn=list(withdrawn))
 
 
 def restated(
@@ -127,7 +127,11 @@ def ask(question: str = "What would you like to change?", suggestions: list[str]
 
 
 # The tools offered by each turn: the proposing turn is one pass, with no tool but its two ends.
-TURNS = {("scope",): "scope", ("merge",): "merge", ("present", "request_clarification"): "propose"}
+TURNS = {
+    ("scope_wishes",): "scope",
+    ("merge_wishes",): "merge",
+    ("present", "request_clarification"): "propose",
+}
 
 
 def by_turn(records: list[dict]) -> Iterator[str]:

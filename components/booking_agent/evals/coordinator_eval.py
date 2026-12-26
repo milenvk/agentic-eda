@@ -269,8 +269,8 @@ class Unmeasured(Exception):
 # The sha256 of the four prompt files at the version in use, and of the tools of the three
 # turns as the ADK adapter declares them to the model, each in canonical JSON. Both are set anew
 # at each freeze of the prompts and the tools, and the evaluation measures those texts alone.
-PROMPTS_SHA256 = "99330831f6da10f3ddcbabae7516827a6ce6700019598989cc285a05d884d581"
-TOOLS_SHA256 = "e0e94bd79ac9f196d6df8279342a3f002e314bf8a010ecd979741427fba5fb1e"
+PROMPTS_SHA256 = "fc587d4a3ab5bd74bed9a2550281d9df3278f70acabbf1fbbf03f1f040471412"
+TOOLS_SHA256 = "c7095d1a9761f14ad14c261549ecd158683c35f45e37ec960da28fd5d876b134"
 PROMPTS = ("scope", "merge", "propose", "wish_reading")
 
 
@@ -589,7 +589,7 @@ def _read(case: Case) -> Trip:
     if refused is not None:
         raise ValueError(f"the case's requirements are refused: {refused.reason}")
     if trip.scoping_due:  # the scoping turn, answered by the reference
-        trip.scope(list(case.reference))
+        trip.scope_wishes(list(case.reference))
     return trip
 
 
@@ -601,11 +601,11 @@ def _change(trip: Trip, change: Change) -> None:
     if refused is not None:
         raise ValueError(f"the case's change is refused: {refused.reason}")
     if trip.merge_due:
-        trip.merge(*merge_call(trip, change.merged))
+        trip.merge_wishes(*merge_call(trip, change.merged))
 
 
 def merge_call(trip: Trip, merged: Sequence[Reference]) -> tuple[list, list, list]:
-    """The call of the merge tool turning the wishes in force after code's steps into the list
+    """The call of `merge_wishes` turning the wishes in force after code's steps into the list
     merged: the wishes added, each wish in force differing from it (and every wish on items
     where an item is new or changed, as the merge must place it), and the ids withdrawn."""
     in_force = {wish.id: _listed(wish) for wish in trip.revision.wishes}
@@ -802,14 +802,14 @@ def _answers(*calls: dict, tools: list[str]) -> dict:
     return {"model": SETUP, "answer": {"tool_calls": list(calls)}, "tools": tools}
 
 
-SCOPE_TOOLS = ["scope"]
-MERGE_TOOLS = ["merge"]
+SCOPE_TOOLS = ["scope_wishes"]
+MERGE_TOOLS = ["merge_wishes"]
 PROPOSE_TOOLS = ["present", "request_clarification"]
 
 
 def _scope_rule(reference) -> dict:
     wishes = [wish.model_dump() for wish in reference]
-    return _answers({"name": "scope", "arguments": {"wishes": wishes}}, tools=SCOPE_TOOLS)
+    return _answers({"name": "scope_wishes", "arguments": {"wishes": wishes}}, tools=SCOPE_TOOLS)
 
 
 def _merge_rule(call: tuple[list, list, list]) -> dict:
@@ -819,7 +819,7 @@ def _merge_rule(call: tuple[list, list, list]) -> dict:
         "changed": [wish.model_dump() for wish in changed],
         "withdrawn": list(withdrawn),
     }
-    return _answers({"name": "merge", "arguments": arguments}, tools=MERGE_TOOLS)
+    return _answers({"name": "merge_wishes", "arguments": arguments}, tools=MERGE_TOOLS)
 
 
 def _rules(*rules: dict) -> None:
@@ -1825,9 +1825,9 @@ def _turn(calls: list[dict], ended: set[str]) -> dict:
     proposing = [c for c in calls if "present" in c["tools"]]
     ended_by = "code" if "propose" in ended else ("model" if proposing else "no turn")
     made = sum(len(call["calls"]) for call in proposing)
-    scoping = [c for c in calls if c["tools"] == ["scope"]]
-    merging = [c for c in calls if c["tools"] == ["merge"]]
-    merges = [call for c in merging for call in c["calls"] if call["name"] == "merge"]
+    scoping = [c for c in calls if c["tools"] == ["scope_wishes"]]
+    merging = [c for c in calls if c["tools"] == ["merge_wishes"]]
+    merges = [call for c in merging for call in c["calls"] if call["name"] == "merge_wishes"]
     merge_ended_by = _ended_by("merge", ended, merging)
     return {
         "requests": len(calls),

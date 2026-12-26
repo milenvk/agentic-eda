@@ -96,7 +96,7 @@ def scoped(requirements, *wishes: ReadWish, words: str = "the parties' words") -
     """A trip opened on a request stating words, read as the wishes given."""
     trip = Trip(trip_id=1)
     assert trip.open(requested(requirements, preferences=words)) is None
-    trip.scope(list(wishes))
+    trip.scope_wishes(list(wishes))
     return trip
 
 
@@ -129,8 +129,8 @@ def test_each_trip_counts_its_own_wishes_read_and_a_refused_call_generates_none(
     second = Trip(trip_id=2)
     second.open(requested(FIVE, preferences="three wishes"))
     with pytest.raises(Refused):
-        second.scope([read("a pool", 9)])
-    second.scope([read("a pool", 5), read("a view", 4), read("early flights", 1, 2, 3)])
+        second.scope_wishes([read("a pool", 9)])
+    second.scope_wishes([read("a pool", 5), read("a view", 4), read("early flights", 1, 2, 3)])
     assert (first.wishes_read, second.wishes_read) == (2, 3)
     assert [w.id for w in first.revision.wishes] == ["w1", "w2"]
     assert [w.id for w in second.revision.wishes] == ["w1", "w2", "w3"]
@@ -151,7 +151,7 @@ def test_every_reason_of_a_refused_scope_is_stated_the_three_new_and_the_five_ke
         update={"items": [ItemAnswer(item=1, applies=True, reason="read")]}
     )
     with pytest.raises(Refused) as refusal:
-        trip.scope(
+        trip.scope_wishes(
             [
                 read("an aisle seat", 1, by=[]),
                 read("a late flight", 2, by=[DAVID, 3]),
@@ -180,9 +180,9 @@ def test_every_reason_of_a_refused_scope_is_stated_the_three_new_and_the_five_ke
         "with `items` empty"
     )
     assert trip.scoping_due and trip.revision.wishes == [] and trip.wishes_read == 0
-    trip.scope([])
+    trip.scope_wishes([])
     with pytest.raises(Refused) as refusal:
-        trip.scope([])
+        trip.scope_wishes([])
     assert str(refusal.value) == "the trip is not waiting for a scope: make no further call"
 
 
@@ -191,12 +191,12 @@ def test_a_wish_read_with_blank_words_is_refused_and_no_id_is_used_up():
     trip.open(requested(FIVE, preferences="a quiet hotel"))
     for blank in ("", "  \n"):
         with pytest.raises(Refused) as refusal:
-            trip.scope([read("a quiet hotel", 4, 5), read(blank, 4, 5)])
+            trip.scope_wishes([read("a quiet hotel", 4, 5), read(blank, 4, 5)])
         assert str(refusal.value) == (
             "a wish read gives empty words: write what it asks, or leave the wish out"
         )
         assert trip.scoping_due and trip.revision.wishes == [] and trip.wishes_read == 0
-    trip.scope([read("a quiet hotel", 4, 5)])
+    trip.scope_wishes([read("a quiet hotel", 4, 5)])
     assert trip.revision.wishes == [on_items("w1", "a quiet hotel", [4, 5], [ANNA, DAVID])]
     assert trip.wishes_read == 1
 
@@ -266,7 +266,7 @@ def test_the_fact_of_a_request_holds_the_trips_list():
     assert trip.open(request) is None
     with pytest.raises(RuntimeError, match="the scoping turn has not ended"):
         trip.created(request)
-    trip.scope([read("a quiet hotel", 4, 5), read("nothing too dear")])
+    trip.scope_wishes([read("a quiet hotel", 4, 5), read("nothing too dear")])
     created = trip.created(request)
     assert created == TripCreated(
         trip_id=1,

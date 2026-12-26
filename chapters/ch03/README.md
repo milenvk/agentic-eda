@@ -144,8 +144,8 @@ Observe in the watch terminal, in order:
    no trip exists yet. The data holds two parties, Anna and David, five items, each naming its
    parties, one budget, and the wishes as one text.
 2. `booking-agent-1` receives it. The Trip's `open` operation checks the rules in code, and
-   the scoping turn runs: one model request, answered by one call of the Trip's `scope`, which
-   records the list of wishes read from the text. Each wish holds its words, the parties
+   the scoping turn runs: one model request, answered by one call of the Trip's `scope_wishes`,
+   which records the list of wishes read from the text. Each wish holds its words, the parties
    asking it, its strength (`must`, `important`, or `nice to have`), and the items it applies
    to, or the whole trip. Code checks every wish and generates its id: `w1`, `w2`, and on, never
    used twice in a trip. Then `booking-agent-1` publishes `booking.TripCreated` with a
@@ -354,8 +354,8 @@ by your model:
    whole requirements as they stood, the number of the revision read, Anna's words in
    `preferences`, `written_by` naming party 1, and an empty `withdrawn_wishes`.
 2. `booking-agent-1` runs the merge turn: one model request holding the wishes in force, each
-   under its id, and Anna's new words, answered by one call of the Trip's `merge` with three
-   lists: the wishes added, the wishes changed under their ids, and the ids withdrawn. Code
+   under its id, and Anna's new words, answered by one call of the Trip's `merge_wishes` with
+   three lists: the wishes added, the wishes changed under their ids, and the ids withdrawn. Code
    checks every id and every wish. A careful reader withdraws `w1`, Anna's wish to fly
    nonstop, since her words say its contrary, and every other wish stands with its id.
    `booking-agent-1` publishes `booking.TripChanged` with the list in force, and a

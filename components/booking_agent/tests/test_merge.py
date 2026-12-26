@@ -1,7 +1,7 @@
-"""The merge of a change's new words into the wishes in force, with no model: `Trip.merge` and its
-checks M1 to M13, the fields of a changed wish as the model reads them, and the party writing,
-kept on each turn reading the wishes. Every expected value is written by hand. Today is 1 February
-2027 on the Trip's clock; the trips travel in March 2027 (d(10) is 10 March)."""
+"""The merge of a change's new words into the wishes in force, with no model: `Trip.merge_wishes`
+and its checks M1 to M13, the fields of a changed wish as the model reads them, and the party
+writing, kept on each turn reading the wishes. Every expected value is written by hand. Today is 1
+February 2027 on the Trip's clock; the trips travel in March 2027 (d(10) is 10 March)."""
 
 import pytest
 from agentic_eda.state import Refused
@@ -78,7 +78,7 @@ def refused(trip: Trip, *call) -> str:
     """The reason of a refused merge, the Trip unchanged and still waiting for the merge."""
     before, read_before = trip.model_dump(), trip.wishes_read
     with pytest.raises(Refused) as refusal:
-        trip.merge(*call)
+        trip.merge_wishes(*call)
     assert trip.model_dump() == before and trip.wishes_read == read_before
     assert trip.merge_due
     return str(refusal.value)
@@ -182,7 +182,7 @@ def test_m10_on_an_item_new_a_wish_on_items_not_named_in_changed_is_refused():
         "name it there with an answer for every item of the trip, or name it in `withdrawn` "
         "if it no longer stands"
     )
-    trip.merge([], [stated("w1", 4, 5, 6, items=SIX)], [])
+    trip.merge_wishes([], [stated("w1", 4, 5, 6, items=SIX)], [])
     assert trip.revision.wishes == [
         on_items("w1", "a quiet hotel", [4, 5, 6], [ANNA, DAVID]),
         across("w2", "the two of us together", [ANNA, DAVID]),
@@ -197,7 +197,7 @@ def test_m10_with_new_words_a_wish_on_items_not_named_in_changed_is_refused():
     assert fault(trip, [pool], [], []) == (
         "the wish w1 is not in `changed` saying whether it applies to item 6, new or changed"
     )
-    trip.merge([pool], [stated("w1", 4, 5, items=SIX)], [])
+    trip.merge_wishes([pool], [stated("w1", 4, 5, items=SIX)], [])
     assert trip.revision.wishes == [
         on_items("w1", "a quiet hotel", [4, 5], [ANNA, DAVID]),
         across("w2", "the two of us together", [ANNA, DAVID]),
@@ -212,19 +212,19 @@ def test_m10_on_two_items_new_or_changed_the_refusal_names_the_wish_left_out_and
         "the wish w2 is not in `changed` saying whether it applies to items 3 and 6, new or changed"
     )
     nonstop = stated("w2", 1, by=[ANNA], strength="must", items=SIX)
-    trip.merge([], [stated("w1", 4, 5, items=SIX), nonstop], [])
+    trip.merge_wishes([], [stated("w1", 4, 5, items=SIX), nonstop], [])
     assert trip.revision.wishes[1] == on_items("w2", "Anna only flies nonstop", [1], [ANNA], "must")
 
 
 def test_m10_a_wish_on_items_withdrawn_and_absent_from_changed_is_accepted():
     trip = merging(QUIET, TOGETHER, requirements=WITH_A_STAY, words="no quiet hotel after all")
-    trip.merge([], [], ["w1"])
+    trip.merge_wishes([], [], ["w1"])
     assert trip.revision.wishes == [across("w2", "the two of us together", [ANNA, DAVID])]
 
 
 def test_m10_a_trip_wide_wish_need_not_be_named_on_an_item_new():
     trip = merging(QUIET, TOGETHER, requirements=WITH_A_STAY, words="")
-    trip.merge([], [stated("w1", 4, 5, items=SIX)], [])
+    trip.merge_wishes([], [stated("w1", 4, 5, items=SIX)], [])
     assert trip.revision.wishes[1] == across("w2", "the two of us together", [ANNA, DAVID])
 
 
@@ -256,7 +256,7 @@ def test_d8_a_wish_on_the_item_its_party_left_alone_is_withdrawn_and_the_item_pl
     plans = answer_all(trip, trip.request_planning(ids=ids))
     accepted(trip, ANNA_LEAVES_3)
     assert trip.merging.items == (3,) and trip.merging.words is None
-    trip.merge([], [stated("w2", 4, 5)], ["w1"])
+    trip.merge_wishes([], [stated("w2", 4, 5)], ["w1"])
     assert trip.revision.wishes == [on_items("w2", "a quiet hotel", [4, 5], [ANNA, DAVID])]
     assert trip.wishes_read == 2
     (again,) = trip.request_planning(plans, ids=ids)
@@ -271,7 +271,7 @@ def test_a_wish_changed_with_blank_words_is_refused_and_null_words_keep_them():
     for blank in ("", "  \n"):
         reason = refused(trip, [], [stated("w1", 4, 5, words=blank, strength="must")], [])
         assert reason == "the wish w1 gives empty words: leave `wish` null to keep its words"
-    trip.merge([], [stated("w1", 4, 5, strength="must")], [])
+    trip.merge_wishes([], [stated("w1", 4, 5, strength="must")], [])
     assert trip.revision.wishes[0] == on_items("w1", "a quiet hotel", [4, 5], [ANNA, DAVID], "must")
 
 
@@ -280,7 +280,7 @@ def test_a_wish_added_with_blank_words_is_refused_and_no_id_is_used_up():
     for blank in ("", " \t "):
         reason = refused(trip, [read(blank, 4, 5)], [], [])
         assert reason == "a wish read gives empty words: write what it asks, or leave the wish out"
-    trip.merge([read("a pool", 4, 5)], [], [])
+    trip.merge_wishes([read("a pool", 4, 5)], [], [])
     assert trip.revision.wishes[-1] == on_items("w3", "a pool", [4, 5], [ANNA, DAVID])
     assert trip.wishes_read == 3
 
@@ -292,7 +292,7 @@ def test_m11_a_changed_wish_with_null_words_keeps_its_words_and_an_unnamed_wish_
     quiet = read("  A quiet hotel,  please ", 4, 5)
     trip = merging(quiet, ANNA_NONSTOP, TOGETHER, words="Anna would rather fly nonstop")
     unnamed = trip.revision.wishes[1:]
-    trip.merge([], [stated("w1", 4, by=[DAVID], strength="nice to have")], [])
+    trip.merge_wishes([], [stated("w1", 4, by=[DAVID], strength="nice to have")], [])
     assert trip.revision.wishes[0] == on_items(
         "w1", "  A quiet hotel,  please ", [4], [DAVID], "nice to have"
     )
@@ -301,7 +301,7 @@ def test_m11_a_changed_wish_with_null_words_keeps_its_words_and_an_unnamed_wish_
 
 def test_m11_a_changed_wish_with_words_takes_them_and_keeps_its_id():
     trip = merging(QUIET, TOGETHER, words="the hotel should have a garden, not just be quiet")
-    trip.merge([], [stated("w1", 4, 5, words="a quiet hotel with a garden")], [])
+    trip.merge_wishes([], [stated("w1", 4, 5, words="a quiet hotel with a garden")], [])
     assert trip.revision.wishes[0] == on_items(
         "w1", "a quiet hotel with a garden", [4, 5], [ANNA, DAVID]
     )
@@ -312,7 +312,7 @@ def test_m12_a_call_of_three_empty_lists_is_accepted_where_no_item_is_new_or_cha
     trip = merging(QUIET, TOGETHER, words="We are looking forward to it.")
     before = list(trip.revision.wishes)
     assert trip.merging.items == ()
-    trip.merge([], [], [])
+    trip.merge_wishes([], [], [])
     assert trip.revision.wishes == before and trip.wishes_read == 2
     assert not trip.merge_due
     assert trip.changed().wishes == before
@@ -326,7 +326,7 @@ def test_m13_a_changed_wish_stated_exactly_as_it_stands_with_null_words_changes_
         stated("w2", 5, 4, by=[DAVID, ANNA]),
         stated("w3", by=[DAVID, ANNA]),
     ]
-    trip.merge([], as_it_stands, [])
+    trip.merge_wishes([], as_it_stands, [])
     assert trip.model_dump()["revisions"] == before
 
 
@@ -337,7 +337,7 @@ def test_m13_the_fallbacks_wish_restated_as_it_stands_changes_nothing_whatever_t
     trip.scope_unanswered()
     accepted(trip, reversed_parties, preferences="nothing new")
     before = trip.model_dump()["revisions"]
-    trip.merge([], [stated("w1", by=[ANNA, DAVID])], [])
+    trip.merge_wishes([], [stated("w1", by=[ANNA, DAVID])], [])
     assert trip.model_dump()["revisions"] == before
 
 
@@ -347,8 +347,8 @@ def test_m13_the_fallbacks_wish_restated_as_it_stands_changes_nothing_whatever_t
 def test_the_wishes_added_take_the_next_ids_in_the_order_of_the_call_after_the_kept_ones():
     trip = merging(QUIET, ANNA_NONSTOP, TOGETHER, words="a pool; and David flies early")
     with pytest.raises(Refused):
-        trip.merge([read("a pool", 9)], [], [])
-    trip.merge(
+        trip.merge_wishes([read("a pool", 9)], [], [])
+    trip.merge_wishes(
         [read("a pool", 4, 5, strength="nice to have"), read("David flies early", 2, by=[DAVID])],
         [],
         ["w2"],
@@ -366,7 +366,7 @@ def test_the_wishes_added_take_the_next_ids_in_the_order_of_the_call_after_the_k
 def test_a_merge_is_refused_when_the_trip_is_not_waiting_for_one():
     trip = scoped(FIVE, QUIET)
     with pytest.raises(Refused) as refusal:
-        trip.merge([], [], [])
+        trip.merge_wishes([], [], [])
     assert str(refusal.value) == "the trip is not waiting for a merge: make no further call"
 
 
@@ -374,7 +374,7 @@ def test_an_item_is_planned_again_when_a_wishs_strength_alone_changes():
     trip = scoped(FIVE, QUIET, TOGETHER)
     plans = answer_all(trip, trip.request_planning(ids=ids))
     accepted(trip, FIVE, preferences="The quiet hotel matters most to us.")
-    trip.merge([], [stated("w1", 4, 5, strength="must")], [])
+    trip.merge_wishes([], [stated("w1", 4, 5, strength="must")], [])
     again = trip.request_planning(plans, ids=ids)
     assert [request.item for request in again] == [4, 5]
     assert again[0].request.wishes[0] == judged_on_item("a quiet hotel", "must")

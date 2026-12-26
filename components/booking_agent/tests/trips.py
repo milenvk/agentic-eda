@@ -160,7 +160,7 @@ def opened(
     trip = Trip(trip_id=trip_id)
     trip.open(requested(requirements, preferences=words))
     if trip.scoping_due:
-        trip.scope(list(wishes or []))
+        trip.scope_wishes(list(wishes or []))
     return trip, trip.request_planning(ids=given)
 
 

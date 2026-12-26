@@ -100,10 +100,12 @@ def test_planner_and_booking_rules_name_each_turn_by_its_schema_or_tools_never_p
     assert delayed["contains"] == ["journey 1: ", "aisle"]
 
     scoped = module.scoping(module.wish("quiet", 2, by=[1], items=2), times=None)
-    assert scoped["tools"] == ["scope"] and scoped["times"] is None and "contains" not in scoped
+    assert (
+        scoped["tools"] == ["scope_wishes"] and scoped["times"] is None and "contains" not in scoped
+    )
 
     merged = module.merging("a pool", withdrawn=["w1"])
-    assert merged["tools"] == ["merge"] and merged["contains"] == ["a pool"]
+    assert merged["tools"] == ["merge_wishes"] and merged["contains"] == ["a pool"]
 
     giving_up = module.option(["1-02a"], "second", [module.giving_up("w2", 1, 3)])
     presented = module.presenting(
@@ -143,7 +145,7 @@ def test_holding_filters_recorded_requests_by_tools_and_answer_schema(monkeypatc
         },
         {
             "model": module.BOOKING,
-            "tools": ["scope"],
+            "tools": ["scope_wishes"],
             "answer_schema": None,
             "messages": [{"role": "user", "content": "1-01a"}],
         },

@@ -51,8 +51,8 @@ def test_the_freeze_holds_every_prompt_file_and_the_tools_of_the_three_turns():
     assert files == {"scope", "merge", "propose", "wish_reading"}
     tools = evaluation.tool_definitions()
     assert {turn: [tool["name"] for tool in each] for turn, each in tools.items()} == {
-        "scope": ["scope"],
-        "merge": ["merge"],
+        "scope": ["scope_wishes"],
+        "merge": ["merge_wishes"],
         "propose": ["present", "request_clarification"],
     }
 

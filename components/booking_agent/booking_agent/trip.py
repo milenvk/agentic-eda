@@ -4,8 +4,8 @@ One class, whose fields are the trip's state and whose methods are its operation
 business action, each guarded by the checks keeping the trip consistent. The Trip decides, the
 store writes, and the activator publishes: the class never meets the store, the broker, the
 framework, or the model, so it is tested as plain Python, and its operations can be handed to
-a model as tools. An operation called by the model (`scope` and `merge` on the wishes,
-`present` and `request_clarification` on a proposal) raises `Refused`, which returns to the
+a model as tools. An operation called by the model (`scope_wishes` and `merge_wishes` on the
+wishes, `present` and `request_clarification` on a proposal) raises `Refused`, which returns to the
 model; an operation called on a request (`approve`, `reject`, `change`) answers every refusal of
 its own with `TripActionRefused`; `open` answers a request breaking a rule with
 `TripRequestRejected`; and `record_answer` ignores an answer to no awaited request, the request
@@ -685,7 +685,7 @@ class Trip(BaseModel, extra="forbid"):
             wishes=list(self.revision.wishes),
         )
 
-    def scope(self, wishes: list[ReadWish]) -> None:
+    def scope_wishes(self, wishes: list[ReadWish]) -> None:
         """Record the wishes of the parties, read from their text, before the items are planned.
 
         `wishes` holds every wish of the text, each with the parties asking it, its strength and
@@ -713,7 +713,7 @@ class Trip(BaseModel, extra="forbid"):
         self.revision.wishes = [self._whole(self.revision.said[0])]
         self._scoping = None
 
-    def merge(
+    def merge_wishes(
         self, added: list[ReadWish], changed: list[ChangedWish], withdrawn: list[str]
     ) -> None:
         """Bring the list of the parties' wishes up to date, before the items are planned again.

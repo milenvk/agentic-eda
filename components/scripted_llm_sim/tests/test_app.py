@@ -224,17 +224,17 @@ def test_a_rule_naming_tools_matches_the_set_offered_in_any_order(client):
         "/rules",
         json=[
             says("propose", model="booking-agent", tools=["present", "request_clarification"], times=None),
-            says("scope", model="booking-agent", tools=["scope"], times=None),
+            says("scope", model="booking-agent", tools=["scope_wishes"], times=None),
             says("no-tools", model="booking-agent", tools=[], times=None),
         ],
     )
 
     reversed_propose = [tool_named("request_clarification"), tool_named("present")]
     assert ask(client, "booking-agent", "x", tools=reversed_propose).json()["choices"][0]["message"]["content"] == "propose"
-    assert ask(client, "booking-agent", "x", tools=[tool_named("scope")]).json()["choices"][0]["message"]["content"] == "scope"
+    assert ask(client, "booking-agent", "x", tools=[tool_named("scope_wishes")]).json()["choices"][0]["message"]["content"] == "scope"
     assert ask(client, "booking-agent", "x").json()["choices"][0]["message"]["content"] == "no-tools"
     assert ask(client, "booking-agent", "x", tools=[tool_named("present")]).status_code == 500
-    assert ask(client, "booking-agent", "x", tools=[*reversed_propose, tool_named("merge")]).status_code == 500
+    assert ask(client, "booking-agent", "x", tools=[*reversed_propose, tool_named("merge_wishes")]).status_code == 500
 
 
 def test_a_rule_naming_an_answer_schema_reads_the_schema_name_or_title_and_refuses_none(client):

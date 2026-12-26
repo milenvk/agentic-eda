@@ -5,11 +5,11 @@ code: the Trip's checks; then the scoping turn on a request, or the change's ste
 structure and the merge turn on a change, each where one is due; then the plan requests, or the
 combination and the proposing turn. One activation holds at most two turns, a merge turn and a
 proposing turn. Three `LlmAgent`s hold the model's part, each with operations of the Trip as its
-tools: `scope` has `Trip.scope`, `merge` has `Trip.merge`, and `propose` has `Trip.present` and
-`Trip.request_clarification`. Each operation's tool ends its turn when accepted; a refusal
-returns to the model as the tool's result, and the model may call again in the same turn. The
-model proposes in one pass: it chooses its options from the request, and the Trip checks and
-sums every option presented.
+tools: `scope` has `Trip.scope_wishes`, `merge` has `Trip.merge_wishes`, and `propose` has
+`Trip.present` and `Trip.request_clarification`. Each operation's tool ends its turn when
+accepted; a refusal returns to the model as the tool's result, and the model may call again in
+the same turn. The model proposes in one pass: it chooses its options from the request, and the
+Trip checks and sums every option presented.
 
 Each turn runs on an ADK branch of its own, so a proposing turn never reads the events of a
 turn on the wishes, and each model request holds the text built for its turn and no event's
@@ -417,14 +417,14 @@ def build_agent(model=None, *, plans=None) -> BookingAgent:
     scope = LlmAgent(
         name="scope",
         model=model,
-        tools=[StateOperations(Trip.scope)],
+        tools=[StateOperations(Trip.scope_wishes)],
         before_model_callback=_scoping_request,
         **turns,
     )
     merge = LlmAgent(
         name="merge",
         model=model,
-        tools=[StateOperations(Trip.merge)],
+        tools=[StateOperations(Trip.merge_wishes)],
         before_model_callback=_merging_request,
         **turns,
     )

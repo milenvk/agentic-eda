@@ -69,7 +69,7 @@ async def booking(request) -> None:
             activation.answer(rejected)
             return
         if trip.scoping_due:
-            trip.scope(SCOPED)
+            trip.scope_wishes(SCOPED)
         hand_over(trip.created(request), *trip.request_planning(ids=activation.ids_of))
         return
     plan = trip.record_answer(request)
@@ -207,7 +207,7 @@ async def test_a_request_delivered_again_after_a_failed_run_publishes_and_record
         activation = eda.activation()
         trip = activation.state
         trip.open(request)
-        trip.scope(SCOPED)
+        trip.scope_wishes(SCOPED)
         asked = trip.request_planning(ids=activation.ids_of)
         runs.append([each.request_id for each in asked])
         hand_over(trip.created(request), *asked)
@@ -516,7 +516,7 @@ async def test_a_rerun_after_a_refused_commit_publishes_the_fact_composed_by_the
         activation = eda.activation()
         trip = activation.state
         trip.open(request)
-        trip.scope(SCOPED)
+        trip.scope_wishes(SCOPED)
         composed.append(trip.created(request))
         requests = trip.request_planning(ids=activation.ids_of)
         asked.append([each.request_id for each in requests])

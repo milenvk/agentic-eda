@@ -642,7 +642,7 @@ def test_a_wish_given_up_keeps_its_words_in_the_proposal_when_the_wish_is_change
         scope="trip",
         items=[],
     )
-    trip.merge(added=[], changed=[changed], withdrawn=[])
+    trip.merge_wishes(added=[], changed=[changed], withdrawn=[])
     ((entry,),) = [o.gives_up for o in trip.proposals[0].options]
     assert (entry.wish.words, entry.wish.strength) == ("little time on the road", "nice to have")
 

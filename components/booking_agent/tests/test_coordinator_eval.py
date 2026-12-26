@@ -177,7 +177,9 @@ def model(monkeypatch):
 
 
 def scoped(case=CASE):
-    return scripted.answers(scripted.call("scope", wishes=[w.model_dump() for w in case.reference]))
+    return scripted.answers(
+        scripted.call("scope_wishes", wishes=[w.model_dump() for w in case.reference])
+    )
 
 
 async def run(server, *rules, case=CASE, plans=PLANS, model=None) -> dict:
@@ -377,7 +379,7 @@ def merged(case: Case) -> dict:
     force, w1, restated on the items of the judged change's reference list merged."""
     (reference,) = case.reopened.judged.merged
     restated = {"id": "w1", **reference.model_dump(), "wish": None}
-    call = scripted.call("merge", added=[], changed=[restated], withdrawn=[])
+    call = scripted.call("merge_wishes", added=[], changed=[restated], withdrawn=[])
     return scripted.answers(call, tools=evaluation.MERGE_TOOLS)
 
 
@@ -682,7 +684,7 @@ def read(case: Case) -> Trip:
     trip = Trip(trip_id=1)
     request = requested(case.requirements, preferences=case.words, written_by=case.written_by)
     assert trip.open(request) is None, case.id
-    trip.scope(list(case.reference))
+    trip.scope_wishes(list(case.reference))
     return trip
 
 
@@ -736,7 +738,7 @@ def test_every_list_merged_by_a_change_is_the_list_the_trip_holds_after_it():
                 continue
             merged_lists += 1
             if trip.merge_due:
-                trip.merge(*evaluation.merge_call(trip, change.merged))
+                trip.merge_wishes(*evaluation.merge_call(trip, change.merged))
             numbered, n = [], len(before)
             for each in change.merged:
                 if each.id is None:
@@ -1153,7 +1155,7 @@ def merged_by(
     )
     assert trip.change(request) is None
     before = [evaluation._scoped(wish) for wish in trip.revision.wishes]
-    trip.merge(*call)
+    trip.merge_wishes(*call)
     after = [evaluation._scoped(wish) for wish in trip.revision.wishes]
     return evaluation.merge_verdict(case.change, before, after, words)
 
@@ -1355,7 +1357,7 @@ async def test_an_owners_case_runs_its_reading_alone_and_stops_at_the_plan_reque
 def merged_with(*call, **match) -> dict:
     added, changed, withdrawn = call
     named = scripted.call(
-        "merge",
+        "merge_wishes",
         added=[w.model_dump() for w in added],
         changed=[w.model_dump() for w in changed],
         withdrawn=list(withdrawn),
@@ -1380,7 +1382,7 @@ async def test_a_merge_call_leaving_out_a_list_is_counted_as_refused_for_a_missi
     model,
 ):
     case = by_id("merge-3")
-    short = scripted.call("merge", added=[], changed=[])  # `withdrawn` left out
+    short = scripted.call("merge_wishes", added=[], changed=[])  # `withdrawn` left out
     found = await judged_alone(
         model,
         case,
@@ -1396,7 +1398,7 @@ async def test_a_merge_rewording_a_wish_in_force_is_judged_wrong(model):
     (_, madrid) = case.change.merged
     reworded = restated(madrid, wish="A calm hotel in Madrid.")
     found = await judged_alone(model, case, merged_with([], [reworded], []))
-    assert found["merge_right"] is WRONG
+    assert found["merge_right"] is WRONG and found["merge_ended_by"] == "model"
 
 
 def after_proof() -> tuple[Case, dict]:

@@ -21,12 +21,12 @@ RULES: dict[str, list[tuple[str, str]]] = {
         ("scope_separate_wishes", "Break the text into separate wishes"),
         ("scope_every_wish", "and record every one, whichever party asks it"),
         ("scope_only_the_text_states_wishes", "Only the parties' text states wishes"),
-        ("scope_answer_by_a_call", "Give your answer by a call of `scope`, never as text"),
+        ("scope_answer_by_a_call", "Give your answer by a call of `scope_wishes`, never as text"),
         ("scope_the_writer", "The text is written by:"),
     ],
     "merge": [
         ("merge_role", "You keep the list of the wishes of the parties of a trip"),
-        ("merge_answer_by_a_call", "Give your answer by a call of `merge`, never as text"),
+        ("merge_answer_by_a_call", "Give your answer by a call of `merge_wishes`, never as text"),
         ("merge_list_read_first", "Read the new words against the list first"),
         ("merge_taken_back", "A wish in force is withdrawn where the words take it back"),
         (
@@ -228,13 +228,13 @@ ANCHORS = [(file, rule, anchor) for file, rules in RULES.items() for rule, ancho
 
 # Each rule of a tool, with the description holding it: the tool's own, or an argument's.
 DESCRIBED: list[tuple[str, str, str]] = [
-    ("scope_called_once", Trip.scope.__doc__, "so a wish left for a second call is lost"),
+    ("scope_called_once", Trip.scope_wishes.__doc__, "so a wish left for a second call is lost"),
     (
         "merge_added",
-        Trip.merge.__doc__,
+        Trip.merge_wishes.__doc__,
         "`added` holds each wish stated by the new words and not yet in the list",
     ),
-    ("merge_not_named", Trip.merge.__doc__, "named in none of the three stays as it is"),
+    ("merge_not_named", Trip.merge_wishes.__doc__, "named in none of the three stays as it is"),
     ("present_totals", Trip.present.__doc__, "Code adds up the total of each one and states"),
     (
         "question_permitted",

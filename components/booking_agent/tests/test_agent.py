@@ -39,7 +39,7 @@ from google.adk.agents.invocation_context import LlmCallsLimitExceededError
 from planners import SOURCE as PLANNER
 from planners import Planner, expected
 from pydantic import TypeAdapter
-from scripted import answers, ask, call, merge, present, restated, says, scope, wish
+from scripted import answers, ask, call, merge_wishes, present, restated, says, scope_wishes, wish
 from travel_agency.events.booking import (
     ClarificationRequested,
     OptionSelectionRequested,
@@ -287,7 +287,7 @@ async def test_a_wish_given_up_is_named_by_id_and_told_by_the_trips_own_record_o
 
     not_asking = "option 1: party 3 does not ask 'w1': the parties asking it are 1 and 2"
     scripted.script(
-        answers(scope(wish("a terrace", {1: False, 2: True}))),
+        answers(scope_wishes(wish("a terrace", {1: False, 2: True}))),
         answers(giving_up(3)),
         answers(giving_up(DAVID), last_contains=[not_asking]),
     )
@@ -414,7 +414,7 @@ async def test_both_requests_of_a_turn_show_the_same_text_though_an_offer_lapses
 
 PAIR_WITH_WISHES = PAIR.model_copy(update={"budgets": [budget(at_most=limit(2000))]})
 WORDS = "a quiet hotel"  # the parties' words on the request for PAIR_WITH_WISHES
-QUIET = scope(wish("a quiet hotel", {1: False, 2: True}))
+QUIET = scope_wishes(wish("a quiet hotel", {1: False, 2: True}))
 
 
 async def test_the_proposing_request_after_a_scoping_turn_holds_nothing_of_the_scoping_turn(
@@ -443,11 +443,11 @@ async def test_a_scoping_request_holds_no_budget(system):
     said = "\n".join(str(message.get("content")) for message in scoping["messages"])
     assert "a quiet hotel" in said
     assert "2,000" not in said and "budget" not in said.lower()
-    assert scoping["tools"] == ["scope"]
+    assert scoping["tools"] == ["scope_wishes"]
 
 
-SCOPE_TOOLS = ["scope"]
-MERGE_TOOLS = ["merge"]
+SCOPE_TOOLS = ["scope_wishes"]
+MERGE_TOOLS = ["merge_wishes"]
 PROPOSE_TOOLS = ["present", "request_clarification"]
 REFUSED = present(["1-09a", "2-01a"])  # refused by the Trip: no such fare
 
@@ -469,7 +469,7 @@ async def test_a_partys_name_changed_reads_the_wishes_no_more_and_its_proposing_
     """The scoping turn at its most, three refused calls, then a change of a party's name: no
     model reads the wishes again, the change plans nothing, and its proposing turn at its most,
     three refused presents, ends by code's rule in one event and no failed activation."""
-    refused_scope = answers(call("scope", wishes="all of it"), times=None, tools=SCOPE_TOOLS)
+    refused_scope = answers(call("scope_wishes", wishes="all of it"), times=None, tools=SCOPE_TOOLS)
     scripted.script(refused_scope, answers(present(CHEAPEST), tools=PROPOSE_TOOLS))
     async with running(system):
         await send(system, requested(PAIR_WITH_WISHES, preferences=WORDS), "request-1")
@@ -1031,9 +1031,9 @@ async def test_the_limit_of_model_calls_is_shared_by_the_two_turns_of_an_activat
 
 
 AISLE = "an aisle seat for Party 1"
-ADD_AISLE = merge(added=[wish(AISLE, {1: True, 2: False}, by=[ANNA])])
+ADD_AISLE = merge_wishes(added=[wish(AISLE, {1: True, 2: False}, by=[ANNA])])
 NOT_IN_FORCE = "no wish w9 is in force: name a wish by its id in the list"
-REFUSED_MERGE = answers(merge(withdrawn=["w9"]), times=None, tools=MERGE_TOOLS)
+REFUSED_MERGE = answers(merge_wishes(withdrawn=["w9"]), times=None, tools=MERGE_TOOLS)
 
 # Anna and David each on a ticket of their own, on the same days, and a stay shared by both.
 TRIO = trip_of(
@@ -1043,7 +1043,7 @@ TRIO = trip_of(
 )
 TRIO_FOUND = {1: FOUND[1], 2: FOUND[1], 3: FOUND[2]}
 TRIO_WORDS = "an aisle seat for Party 1; a quiet hotel"
-TRIO_SCOPE = scope(
+TRIO_SCOPE = scope_wishes(
     wish(AISLE, {1: True, 2: False, 3: False}, by=[ANNA]),
     wish("a quiet hotel", {1: False, 2: False, 3: True}),
 )
@@ -1138,7 +1138,7 @@ async def test_the_merge_request_holds_the_built_text_no_events_json_and_every_w
         await send(system, changed(PAIR_WITH_WISHES, words=AISLE), "change-1")
 
     (record,) = scripted.requests()
-    assert record["tools"] == ["merge"]
+    assert record["tools"] == ["merge_wishes"]
     assert [message["role"] for message in record["messages"]] == ["system", "user"]
     built = built_text(record)
     assert built.startswith(text("merge").splitlines()[0])
@@ -1179,7 +1179,7 @@ async def test_a_refused_merge_returns_its_reason_to_the_model_and_the_corrected
     async with running(system):
         await proposed(system)
         scripted.script(
-            answers(merge(withdrawn=["w9"]), tools=MERGE_TOOLS),
+            answers(merge_wishes(withdrawn=["w9"]), tools=MERGE_TOOLS),
             answers(ADD_AISLE, tools=MERGE_TOOLS, last_contains=[NOT_IN_FORCE]),
         )
         await send(system, changed(PAIR_WITH_WISHES, words=AISLE), "change-1")
@@ -1216,8 +1216,8 @@ async def test_new_words_a_merge_turn_and_a_proposing_turn_at_their_most_stay_wi
     async with running(system):
         await proposed(system)
         scripted.script(
-            answers(merge(withdrawn=["w9"]), times=2, tools=MERGE_TOOLS),
-            answers(merge(), tools=MERGE_TOOLS),
+            answers(merge_wishes(withdrawn=["w9"]), times=2, tools=MERGE_TOOLS),
+            answers(merge_wishes(), tools=MERGE_TOOLS),
             answers(REFUSED, times=None, tools=PROPOSE_TOOLS),
         )
         await send(system, changed(PAIR_WITH_WISHES, words="That all sounds fine."), "change-1")
@@ -1333,7 +1333,7 @@ async def test_an_item_added_is_shown_to_the_merge_and_each_wish_on_items_says_w
     added = PAIR_WITH_WISHES.model_copy(
         update={"items": [*PAIR_WITH_WISHES.items, flights(3, [P(ANNA)], J(20))]}
     )
-    placed = merge(changed=[restated("w1", {1: False, 2: True, 3: False})])
+    placed = merge_wishes(changed=[restated("w1", {1: False, 2: True, 3: False})])
     async with running(system):
         await proposed(system)
         scripted.script(answers(placed, tools=MERGE_TOOLS, contains=["item 3"]))
@@ -1377,7 +1377,7 @@ def test_no_answer_of_the_model_reaches_a_supplier_value_through_its_schema(monk
         for toolset in turn.tools
         for name in toolset._names
     ]
-    assert operations == ["scope", "merge", "present", "request_clarification"]
+    assert operations == ["scope_wishes", "merge_wishes", "present", "request_clarification"]
     assert SUPPLIED <= classes_in(TypeAdapter(Alternative).json_schema())  # the search finds them
     for name in operations:
         hints = typing.get_type_hints(getattr(Trip, name))

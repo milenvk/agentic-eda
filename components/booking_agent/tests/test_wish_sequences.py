@@ -183,10 +183,10 @@ def merged(rng: random.Random, trip: Trip, steps: list) -> None:
             )
         before = trip.model_dump()
         with pytest.raises(Refused):
-            trip.merge(*call)
+            trip.merge_wishes(*call)
         assert trip.model_dump() == before and trip.merge_due
         steps.append(f"merge refused ({wrong})")
-    trip.merge(added, changed, withdrawn)
+    trip.merge_wishes(added, changed, withdrawn)
     steps.append(f"merge: {len(added)} added, {len(changed)} changed, withdrawn {withdrawn}")
 
 
@@ -250,7 +250,7 @@ def run(rng: random.Random, steps: list) -> None:
             trip.scope_unanswered()
             steps.append("scope unanswered")
         else:
-            trip.scope([a_reading(rng, requirements, f"wish {n}") for n in range(count)])
+            trip.scope_wishes([a_reading(rng, requirements, f"wish {n}") for n in range(count)])
             steps.append(f"scope of {count}")
     check(trip, 0, set())
     for _ in range(rng.randint(3, 9)):

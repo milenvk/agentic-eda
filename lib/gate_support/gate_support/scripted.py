@@ -13,8 +13,8 @@ request answered or refused. Each rule matches the request of one component by t
   request unanswered;
 - the Planner's translation and ranking steps, matched by the typed answer's schema, each
   answered for every plan with no filter and no order so code's own order stands;
-- the Booking agent's three turns, matched by the tools offered in each (`scope`; `merge`;
-  `present` and `request_clarification`). Its answers are written as Chapter
+- the Booking agent's three turns, matched by the tools offered in each (`scope_wishes`;
+  `merge_wishes`; `present` and `request_clarification`). Its answers are written as Chapter
   3's gate writes them: every wish of a scope states who asks it and how strong it is, an added
   or changed wish gives words, and where an item is new or changed, the merge answer writes
   every wish on items in force into `changed`, with an answer for every item of the trip.
@@ -253,12 +253,16 @@ def flights_translated(*texts: str) -> list[dict]:
 
 # --- the Booking agent
 
-SCOPE_TOOLS = ["scope"]
-MERGE_TOOLS = ["merge"]
+SCOPE_TOOLS = ["scope_wishes"]
+MERGE_TOOLS = ["merge_wishes"]
 PROPOSE_TOOLS = ["present", "request_clarification"]
 
 # The tools offered by each turn: the proposing turn is one pass, with no tool but its two ends.
-TURNS = {("scope",): "scope", ("merge",): "merge", ("present", "request_clarification"): "propose"}
+TURNS = {
+    ("scope_wishes",): "scope",
+    ("merge_wishes",): "merge",
+    ("present", "request_clarification"): "propose",
+}
 
 
 def booking_turns() -> list[str]:
@@ -288,13 +292,13 @@ def changed(id: str, *applies: int, by: list[int], items: int, strength: str = "
 
 
 def scoping(*wishes: dict, times: int | None = 1) -> dict:
-    return calls(BOOKING, "scope", {"wishes": list(wishes)}, tools=SCOPE_TOOLS, times=times)
+    return calls(BOOKING, "scope_wishes", {"wishes": list(wishes)}, tools=SCOPE_TOOLS, times=times)
 
 
 def merging(words: str, added=(), restated=(), withdrawn=()) -> dict:
     """The merge rule for a change stating the words given, once."""
     answer = {"added": list(added), "changed": list(restated), "withdrawn": list(withdrawn)}
-    return calls(BOOKING, "merge", answer, tools=MERGE_TOOLS, contains=[words])
+    return calls(BOOKING, "merge_wishes", answer, tools=MERGE_TOOLS, contains=[words])
 
 
 def giving_up(id: str, *parties: int) -> dict:

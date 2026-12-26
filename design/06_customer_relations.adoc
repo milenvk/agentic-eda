@@ -2289,7 +2289,7 @@ meaning, its parties, where it applies and its strength, nothing is sent for it 
 customer is told that it stands; the other words of the message are sent as said. Whether a
 wish said is one held is the model's reading, and no code compares words: a wish sent again
 all the same is read by the Booking agent's merge as no change
-(`05_data_consistency_and_state_model.adoc`, The operations, `merge`). New words about wishes
+(`05_data_consistency_and_state_model.adoc`, The operations, `merge_wishes`). New words about wishes
 are added as said, one operation adding a wish. A wish taken back whole is removed by its id,
 as `get_trip` shows it; a wish changed, or taken back in part, is new words; and a "no" saying
 what the trip should be is an added wish. The wishes asked by a party leaving the trip, by it

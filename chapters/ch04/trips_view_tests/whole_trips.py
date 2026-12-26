@@ -362,7 +362,7 @@ async def opened(
     refusal = trip.open(request)
     assert refusal is None, refusal
     if trip.scoping_due:
-        trip.scope(scope_of_the_words())
+        trip.scope_wishes(scope_of_the_words())
     trip.created(request)
     requests = trip.request_planning(ids=ids)
     built = Built(trip)
@@ -474,7 +474,7 @@ async def approved_again_trip(booking: Booking, days: Days) -> Built:
 
 
 async def scoped_trip(booking: Booking, days: Days) -> Built:
-    """At status `planning`, with `WORDS` read by the Trip's own `scope`: w1 "a quiet room"
+    """At status `planning`, with `WORDS` read by the Trip's own `scope_wishes`: w1 "a quiet room"
     (Anna's, on item 2, a must), w2 "direct flights" (both parties', on item 1), and w3 "to
     walk everywhere" (David's, judged across the trip, nice to have)."""
     built, _ = await opened(booking, days, words=WORDS)
@@ -498,8 +498,8 @@ async def party_removed_trip(booking: Booking, days: Days) -> Built:
 
 async def merged_trip(booking: Booking, days: Days) -> Built:
     """`scoped_trip` after a change stating new words with the requirements kept, merged by the
-    Trip's own `merge`: w1 now asked by both parties and important, w3 withdrawn, and w4 "a sea
-    view" added, David's, on item 2, nice to have."""
+    Trip's own `merge_wishes`: w1 now asked by both parties and important, w3 withdrawn, and w4
+    "a sea view" added, David's, on item 2, nice to have."""
     built = await scoped_trip(booking, days)
     trip = built.trip
     words = "David would like a sea view and a quiet room too. Forget the walking."
@@ -509,7 +509,7 @@ async def merged_trip(booking: Booking, days: Days) -> Built:
         ItemAnswer(item=1, applies=False, reason="flights have no room"),
         ItemAnswer(item=2, applies=True, reason="the hotel's room"),
     ]
-    trip.merge(
+    trip.merge_wishes(
         added=[
             ReadWish(
                 wish="a sea view",

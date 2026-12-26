@@ -11,7 +11,7 @@ later. For each wish decide who asks it, where it applies and how strong it is, 
 Only the parties' text states wishes. The description of the trip and of its items says what is
 to be booked and is no wish. Add no wish the text does not state.
 
-Give your answer by a call of `scope`, never as text: code reads the call alone, and anything
+Give your answer by a call of `scope_wishes`, never as text: code reads the call alone, and anything
 written beside it is lost.
 
 {wish_reading}

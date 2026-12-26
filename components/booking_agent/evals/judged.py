@@ -660,7 +660,7 @@ async def build_fixture_records() -> list[dict[str, Any]]:
         (
             owners3,
             ce.SCOPE_TOOLS,
-            "scope",
+            "scope_wishes",
             {
                 "wishes": [
                     pool | {"wish": "A pool at the hotel, for the children."},
@@ -671,7 +671,7 @@ async def build_fixture_records() -> list[dict[str, Any]]:
         (
             merge7,
             ce.MERGE_TOOLS,
-            "merge",
+            "merge_wishes",
             {"added": [], "changed": [in_place.model_dump()], "withdrawn": []},
         ),
     )

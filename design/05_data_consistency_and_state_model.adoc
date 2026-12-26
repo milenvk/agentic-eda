@@ -982,14 +982,14 @@ checks leaves the blank row in place, status `new` and holding no requirements, 
 against it, which is what lets a redelivered rejected request be recognised too; no trip
 exists in the business sense, since nothing is ever planned for a `new` row.
 
-In the three model turns the LLM's tools are the Trip's operations (`scope` in the scoping
-turn; `merge` in the merge turn; `present` and `request_clarification` in the proposing turn), bound to the
-loaded Trip for each LLM call by the library's `StateOperations`; the operation
+In the three model turns the LLM's tools are the Trip's operations (`scope_wishes` in the scoping
+turn; `merge_wishes` in the merge turn; `present` and `request_clarification` in the proposing
+turn), bound to the loaded Trip for each LLM call by the library's `StateOperations`; the operation
 the LLM picks changes the Trip in memory, a refusal (the library's `Refused`) returns to the
 LLM as the tool's result, and an accepted call ends the turn: the operation's tool hands its
 event to the activation with `answer`, the verb used by code too, and the activation's facts
-are published in the order handed over. `scope` and `merge` return no event: each tool ends
-its turn, and the activation's code goes on. The model proposes in one pass, and the Trip prices every
+are published in the order handed over. `scope_wishes` and `merge_wishes` return no event: each
+tool ends its turn, and the activation's code goes on. The model proposes in one pass, and the Trip prices every
 option presented (The proposing turn in one pass, below): pricing a combination is one function
 of no state in `pricing.py`, called by the Trip's `present` and by the code computing the
 combinations shown already priced. The activator commits once, after the activation. An
@@ -1077,8 +1077,8 @@ never left owing a plan request.
 
 ==== The operations
 
-Each operation checks its rules in code. An operation called by the model (`scope` and
-`merge` on the wishes, `present` and `request_clarification` on a proposal) raises `Refused`,
+Each operation checks its rules in code. An operation called by the model (`scope_wishes` and
+`merge_wishes` on the wishes, `present` and `request_clarification` on a proposal) raises `Refused`,
 which returns to the model. An
 operation called on a request (`approve`, `reject`, `change`) returns
 `booking.TripActionRefused` for every refusal of its own, naming the type of the request
@@ -1117,7 +1117,7 @@ it.
   activation.
 | Acts on a `new` Trip. Leaves `planning`, or `new` when the request is rejected.
 
-| `scope(wishes)`
+| `scope_wishes(wishes)`
 | the model
 | scope
 | Each wish: its words; the parties asking it, by number; its strength (`must`, `important`,
@@ -1138,11 +1138,11 @@ it.
   goes on to `request_planning`.
 | As the calling operation leaves it.
 
-| `merge(added, changed, withdrawn)`
+| `merge_wishes(added, changed, withdrawn)`
 | the model, on a change where the merge is due
 | merge
 | Three lists. `added`: each wish stated by the new words and not yet in force, shaped as in
-  `scope`; code generates its id. `changed`: a wish in force, under its id, with the parties
+  `scope_wishes`; code generates its id. `changed`: a wish in force, under its id, with the parties
   asking it, its strength, and where it applies as they now stand; its words left null to
   keep them, and given only where what the wish asks has changed. `withdrawn`: the ids of
   wishes in force taken back by the new words for every party asking them, whether they say so
@@ -1778,8 +1778,8 @@ examined, so code's question says that the trip was too large to examine in full
 its cause as found among them.
 
 **The three model turns.** The Booking agent runs three `LlmAgent`s on the model configured
-for it (`04_implementation_design.adoc`): `scope`, with `Trip.scope` as its one tool; `merge`,
-with `Trip.merge` as its one tool; and `propose`, with the operations `Trip.present` and
+for it (`04_implementation_design.adoc`): `scope`, with `Trip.scope_wishes` as its one tool;
+`merge`, with `Trip.merge_wishes` as its one tool; and `propose`, with the operations `Trip.present` and
 `Trip.request_clarification`, and no other tool. The dispatch is code: the checks, then the
 scoping turn on a request, or `change`'s steps on the structure and the merge turn where it is
 due on a change, then `request_planning`, or `combine` and the proposing turn. One activation
@@ -1801,7 +1801,7 @@ runs after code's checks and before `request_planning`, in the activation of a
 number, name, and size, the items by number (kind, route or city, dates, the names of their
 parties), the party writing where the request names one (`written_by`), and the parties'
 text. The budgets are not sent, since a budget line in a trip's description was read as a
-wish in measurement. The model calls `scope` once, and for each wish decides three things.
+wish in measurement. The model calls `scope_wishes` once, and for each wish decides three things.
 Who asks it, as party numbers, never names, so a party renamed keeps its wishes: a name is
 that party; "I", "me" and "my" are the party writing where the request says who writes;
 "we" is that party with the parties it speaks for, and where the words do not say which those
@@ -1834,7 +1834,7 @@ with its own prompt file and tool, since a first reading has nothing to merge. I
 `change`'s steps on the structure and before `request_planning`, only where the merge is due.
 The model is sent the parties, the items, the wishes in force, each under its id with its
 strength, the parties asking it, and where it applies, the items new or changed, the party
-writing where the change names one on the trip after it, and the new words; it calls `merge`
+writing where the change names one on the trip after it, and the new words; it calls `merge_wishes`
 once, with the wishes added, the wishes changed by id, and the ids withdrawn. A wish in force
 named in none of the three lists stays exactly as it is, so an unchanged wish is never worded
 again and its items are not planned again for it. When the merge turn ends with no accepted

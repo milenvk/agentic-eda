@@ -809,7 +809,7 @@ def test_the_proposing_request_shows_one_text_said_as_it_is_and_none_as_none():
 def test_the_proposing_request_shows_the_one_text_said_without_the_spaces_at_its_ends():
     trip = Trip(trip_id=1)
     trip.open(requested(TWO, preferences="  an early flight out \n"))
-    trip.scope(_wishes(TWO))
+    trip.scope_wishes(_wishes(TWO))
     plans = answer_with(trip, trip.request_planning(ids=ids), found_for(TWO))
     assert trip.combine(plans, ids=ids) == []
     said = propose_request(trip)
@@ -1091,7 +1091,7 @@ def merging(requirements, wishes, changed=None, **change) -> Trip:
     (to the requirements `changed`, the same where none), the merge due."""
     trip = Trip(trip_id=1)
     trip.open(requested(requirements, preferences="the parties' words"))
-    trip.scope(list(wishes))
+    trip.scope_wishes(list(wishes))
     stated = change_requested(trip, requirements if changed is None else changed, **change)
     assert trip.change(stated) is None
     assert trip.merge_due
